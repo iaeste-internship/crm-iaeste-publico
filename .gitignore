@@ -1,0 +1,15 @@
+node_modules
+dist
+.env
+.env.local
+.DS_Store
+
+KEYS.docx
+
+# Nunca subir copias de la base de datos ni claves
+*.backup
+*.backup.gz
+*.dump
+.env
+.env.local
+KEYS*
