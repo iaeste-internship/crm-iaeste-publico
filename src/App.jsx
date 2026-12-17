@@ -6132,6 +6132,20 @@ export default function App() {
     return () => sub.subscription.unsubscribe()
   }, [])
 
+  // Al cambiar de persona (salir, o entrar con otra cuenta en la misma pestaña) se vacía todo lo de la
+  // anterior: si no, la nueva veía el nombre y las empresas de la otra hasta que acababa la carga.
+  const uid = session?.user?.id || null
+  const uidActual = useRef(null)
+  uidActual.current = uid
+  useEffect(() => {
+    setMe(null); setUsers([]); setPendientes([]); setCompanies([]); setMiembrosGrupos([])
+    setUltimos(null); setHechos([]); setApuntando(''); setModal(null); setAviso(''); setMejorasAbierto(false)
+    setTab('empresas'); setBusca(''); setFiltroEstado(''); setGrupo('activo'); setFiltroPersona('')
+    setSelec([]); setAsignarA(''); setAgenda(''); setOrden(''); setVista(''); setCentroSel('')
+    setNAvisosCal(0); setSubComite('calendario'); setVerPorPersona(false)
+    setCambiarPass((c) => (c === 'recuperacion' ? c : '')) // la de recuperación se abre justo al entrar
+  }, [uid])
+
   const cargar = useCallback(async () => {
     if (!session) return
     // Supabase devuelve como máximo 1000 filas por consulta: empresas y prácticas se piden por páginas
@@ -6147,6 +6161,8 @@ export default function App() {
       // Si aún no se ha ejecutado migracion_grupos.sql, el acceso a Patrocinios sale de la casilla del perfil
       supabase.from('grupos_miembros').select('*').order('id'),
     ])
+    // Si mientras cargaba ha salido o ha entrado otra persona, estos datos ya no son suyos: se descartan
+    if (uidActual.current !== session.user.id) return
     const hayGrupos = !errGrupos
     setMiembrosGrupos(grupos || [])
     // «patrocinios» = está en el grupo de Patrocinios (es lo que usa el resto de la app)
@@ -6233,7 +6249,8 @@ export default function App() {
     return <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center text-slate-400 text-sm">Cargando…</div>
   }
   if (!session) return <Auth errorEnlace={errorEnlace} />
-  if (me?.aprobado === false) {
+  // «me» tiene que ser siempre el perfil de la sesión abierta; si no lo es, aún se está cargando
+  if (me && me.id === uid && me.aprobado === false) {
     return (
       <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center p-4">
         <div className="w-full max-w-sm bg-white rounded-2xl shadow-[0_4px_16px_rgba(13,43,69,0.10)] p-6 space-y-3 text-center">
@@ -6247,7 +6264,7 @@ export default function App() {
       </div>
     )
   }
-  if (!me) {
+  if (!me || me.id !== uid) {
     return <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center text-slate-400 text-sm">Preparando tu perfil…</div>
   }
 
