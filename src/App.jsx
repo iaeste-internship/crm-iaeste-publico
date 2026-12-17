@@ -639,6 +639,8 @@ const errorAuth = (e) => {
   if (e?.status === 429 || /rate limit|security purposes/i.test(m)) return 'Demasiados intentos seguidos. Espera unos minutos y vuelve a probar.'
   if (code === 'weak_password' || /password/i.test(m) && /weak|short|characters/i.test(m)) return `Contraseña demasiado débil: mínimo ${PASS_MIN} caracteres, con letras y números.`
   if (code === 'same_password') return 'La contraseña nueva tiene que ser distinta de la anterior.'
+  // La sesión se cerró desde el servidor (o caducó) pero la pantalla seguía abierta
+  if (e?.name === 'AuthSessionMissingError' || code === 'session_not_found' || /session.*(missing|not exist)/i.test(m)) return 'Tu sesión se ha cerrado y la contraseña no se ha cambiado. Pulsa Salir, vuelve a entrar con la de siempre y cámbiala entonces.'
   // Mensaje del hook de Supabase que bloquea correos desechables
   if (/desechable|temporal/i.test(m)) return m
   return m || 'Ha habido un error. Inténtalo de nuevo.'
@@ -756,7 +758,7 @@ function Auth({ errorEnlace = '' }) {
       setErr('Has pedido varios enlaces seguidos. Espera unos minutos y vuelve a probar.')
       return
     }
-    setInfo('Si el correo existe, se ha enviado un enlace para elegir una contraseña nueva. Caduca en 30 minutos y solo sirve una vez. Revisa también el spam.')
+    setInfo('Si el correo existe, se ha enviado un enlace para elegir una contraseña nueva. Caduca en 30 minutos y solo sirve una vez. Revisa también el spam. Si no te llega en unos minutos, pide a un admin de tu comité una contraseña temporal.')
   }
 
   const reenviarConfirmacion = async () => {
