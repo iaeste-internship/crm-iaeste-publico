@@ -119,6 +119,14 @@ const PUNTOS = {
 // centros: puntos por seguimiento en cada centro (los que no estén, 0).
 // desde: a partir de qué día cuenta ('' = todo el historial).
 const PUNTOS_SEGUIMIENTO = { centros: { TLMA: 1 }, desde: '' }
+// En estos centros, las becas de empresas que YA eran históricas (nos dieron prácticas en un año anterior
+// al de la beca, o sin año apuntado) no dan puntos. Al conseguir una beca la empresa también pasa a ser
+// histórica, por eso se mira el año de las prácticas y no la marca «Histórica». El resto de estados puntúa igual.
+const HISTORICAS_SIN_PUNTOS = ['TLMA']
+const yaEraHistorica = (c, cuando) => {
+  const anioBeca = cuando ? new Date(cuando).getFullYear() : Number(INICIO_CURSO().slice(0, 4))
+  return (c.practicas || []).some((p) => !p.anio || p.anio < anioBeca)
+}
 const PUNTOS_DEFECTO = { estados: PUNTOS_ESTADO, quincena: PUNTOS.quincena, reunion: PUNTOS.reunion, patrocinio: PUNTOS.patrocinio, seguimiento: 0 }
 // Estados que cuentan como «contactada» en los resúmenes; el resto con puntos cuentan como «cerrada»
 const CONTACTADAS = ['no_contesta', 'sin_telefono', 'mail_enviado', 'interesados', 'segundo_plazo']
@@ -131,6 +139,7 @@ const baremoDe = (centros = [], id) => {
     reunion: Number.isFinite(p.reunion) ? p.reunion : PUNTOS_DEFECTO.reunion,
     patrocinio: Number.isFinite(p.patrocinio) ? p.patrocinio : PUNTOS_DEFECTO.patrocinio,
     seguimiento: Number.isFinite(p.seguimiento) ? p.seguimiento : (PUNTOS_SEGUIMIENTO.centros[id] ?? 0),
+    historicasSinPuntos: HISTORICAS_SIN_PUNTOS.includes(id),
     propio: !!centros.find((c) => c.id === id)?.puntos,
   }
 }
@@ -1788,12 +1797,13 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
     if (!dentro) return
     const r = de(dueno)
     const nBecas = estado === 'beca' ? becasDe(c, cuando) : 0
-    const total = nBecas > 1 ? pts * nBecas : pts
+    const sinPuntos = nBecas > 0 && baremo.historicasSinPuntos && yaEraHistorica(c, cuando)
+    const total = sinPuntos ? 0 : nBecas > 1 ? pts * nBecas : pts
     r.puntos += total
     if (CONTACTADAS.includes(estado)) r.contactadas++; else r.cerradas++
     r.becas += nBecas
     r.filas.push({ id: `e-${c.id}-${dueno}`, tipo: 'empresa', empresa_nombre: c.nombre, estado, creado: cuando, puntos: total,
-      detalle: [nBecas > 1 ? `${nBecas} becas` : '', nota].filter(Boolean).join(' · ') })
+      detalle: [nBecas > 1 ? `${nBecas} becas` : '', sinPuntos ? 'ya era histórica: no puntúa' : '', nota].filter(Boolean).join(' · ') })
   }
 
   for (const c of companies) {
@@ -2156,6 +2166,7 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
 
       <p className="text-xs text-slate-400 mt-4 leading-relaxed">
         Baremo de este centro (por empresa, según su estado actual y para quien la tiene asignada): {textoBaremo(baremo)}.
+        {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         Si una empresa vuelve a un estado anterior, sus puntos bajan. Las altas no puntúan.
         {baremo.seguimiento > 0
           ? <> Cada seguimiento (nota sin cambiar el estado) suma +{baremo.seguimiento} a quien lo escribe, solo si la empresa era suya
@@ -2359,6 +2370,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
       </div>
       <p className="text-xs text-slate-500 px-1">
         Cada empresa que llevas puntúa según su estado actual: {textoBaremo(baremo)}.
+        {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         {baremo.quincena > 0 && <> Quincena de seguimiento cumplida: +{baremo.quincena}.</>}
         {baremo.seguimiento > 0 && <> Cada seguimiento con nota sin cambiar el estado: +{baremo.seguimiento} (solo en tus empresas).</>}
         {' '}Cada reunión a la que vas suma sus puntos (normalmente +{baremo.reunion}).
