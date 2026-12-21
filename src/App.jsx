@@ -175,6 +175,10 @@ const SIN_MOVER = {
   dias: 7,
   estados: ['no_contesta', 'sin_telefono', 'mail_enviado', 'interesados', 'segundo_plazo'],
 }
+// Filtro «3 semanas sin contacto»: empresas en seguimiento activo (SIN_MOVER.estados) cuya última nota o
+// cambio de estado tiene LARGO_SIN_CONTACTO días o más (o que no tienen ninguno registrado). A diferencia del
+// aviso de 7 días, salen aunque tengan un próximo contacto programado.
+const LARGO_SIN_CONTACTO = 21
 // «hace 12 días» a partir de la fecha del último contacto (nota o cambio de estado)
 const haceCuanto = (iso) => {
   if (!iso) return 'sin contactos registrados'
@@ -6322,6 +6326,10 @@ export default function App() {
   const sinMover = (c) => !!movidas && !!c.responsable && SIN_MOVER.estados.includes(c.estado) &&
     !(c.proximo_contacto && c.proximo_contacto > hoy) && !movidas.has(c.id) && !hechos.includes(c.id) && (isAdmin ? c.centro === miCentro : c.responsable === me.id)
   const nSinMover = deAgenda.filter(sinMover).length
+  const desdeLargo = new Date(Date.now() - LARGO_SIN_CONTACTO * 864e5).toISOString()
+  const sinContactoLargo = (c) => !!ultimos && !!c.responsable && SIN_MOVER.estados.includes(c.estado) &&
+    !hechos.includes(c.id) && !((ultimoDe(c) || '') >= desdeLargo) && (isAdmin ? c.centro === miCentro : c.responsable === me.id)
+  const nLargo = deAgenda.filter(sinContactoLargo).length
   // Admin: lo mismo que los avisos de arriba, pero por persona, para ver quién va más atrasado
   const pendientesPorPersona = isAdmin ? usersCentro.map((u) => {
     const suyas = deAgenda.filter((c) => c.responsable === u.id)
@@ -6347,6 +6355,7 @@ export default function App() {
       if (agenda === 'hoy') return c.proximo_contacto && c.proximo_contacto <= hoy
       if (agenda === 'atrasadas') return c.proximo_contacto && c.proximo_contacto < hoy
       if (agenda === 'seguimiento') return sinMover(c)
+      if (agenda === 'tres_semanas') return sinContactoLargo(c)
       return true
     })
     // Con «Para hoy» / «Atrasadas» activo se ven todas las que tocan, sea cual sea el apartado
@@ -6535,7 +6544,7 @@ export default function App() {
             )}
             <AvisoReunion me={me} centro={miCentro} onVer={() => setTab('reuniones')} />
             {agendaVisible && <MiQuincena me={me} companies={companies} onAbrir={setModal} puntos={baremo.quincena} />}
-            {agendaVisible && ((nHoy + nAtrasadas + nSinMover) > 0 || agenda) && (
+            {agendaVisible && ((nHoy + nAtrasadas + nSinMover + nLargo) > 0 || agenda) && (
               <div className="flex flex-wrap gap-2 mb-4">
                 {(nSinMover > 0 || agenda === 'seguimiento') && (
                   <button
@@ -6546,6 +6555,17 @@ export default function App() {
                     }`}
                   >
                     <AlertTriangle className="w-3.5 h-3.5" />Realizar seguimiento · {nSinMover}
+                  </button>
+                )}
+                {(nLargo > 0 || agenda === 'tres_semanas') && (
+                  <button
+                    onClick={() => setAgenda(agenda === 'tres_semanas' ? '' : 'tres_semanas')}
+                    title={`Empresas en seguimiento sin ninguna nota ni cambio de estado en ${LARGO_SIN_CONTACTO} días o más`}
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 ${
+                      agenda === 'tres_semanas' ? 'bg-red-700 text-white border-red-700' : 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />3 semanas sin contacto · {nLargo}
                   </button>
                 )}
                 {((nHoy + nAtrasadas) > 0 || agenda === 'hoy') && <button
