@@ -103,6 +103,11 @@ const becasDe = (c, cuando) => {
   const n = filas.filter((p) => (p.anio || 0) >= desde).reduce((t, p) => t + p.num_practicas, 0)
   return Math.max(1, n || filas.filter((p) => p.anio === Math.max(...filas.map((q) => q.anio || 0))).reduce((t, p) => t + p.num_practicas, 0))
 }
+// Becas que dan puntos: solo las que un admin ha registrado (año y número). Si la empresa está en
+// «Beca conseguida» pero nadie ha registrado las prácticas, vale 0 hasta que se registren.
+const becasRegistradas = (c, cuando) => ((c.practicas || []).some((p) => (p.num_practicas || 0) > 0) ? becasDe(c, cuando) : 0)
+// Total de prácticas registradas de una empresa, de todos los años
+const practicasTotales = (c) => (c.practicas || []).reduce((t, p) => t + (p.num_practicas || 0), 0)
 // Un seguimiento con cambio de estado deja dos filas en el historial (estado + nota) con la misma
 // hora, persona y empresa: así se emparejan en la ficha de la empresa.
 const claveSeg = (h) => `${h.empresa_id}|${h.usuario_id}|${h.creado}`
@@ -118,7 +123,8 @@ const PUNTOS = {
 // Si en el mismo guardado se escribe la nota y se cambia el estado, es un cambio de estado, no un seguimiento.
 // centros: puntos por seguimiento en cada centro (los que no estén, 0).
 // desde: a partir de qué día cuenta ('' = todo el historial).
-const PUNTOS_SEGUIMIENTO = { centros: { TLMA: 1 }, desde: '' }
+// Desde la auditoría del 22/12 ningún centro da puntos por notas: cada empresa solo suma por su estado.
+const PUNTOS_SEGUIMIENTO = { centros: {}, desde: '' }
 // En estos centros, las becas de empresas que YA eran históricas (nos dieron prácticas en un año anterior
 // al de la beca, o sin año apuntado) no dan puntos. Al conseguir una beca la empresa también pasa a ser
 // histórica, por eso se mira el año de las prácticas y no la marca «Histórica». El resto de estados puntúa igual.
@@ -138,7 +144,7 @@ const baremoDe = (centros = [], id) => {
     quincena: Number.isFinite(p.quincena) ? p.quincena : PUNTOS_DEFECTO.quincena,
     reunion: Number.isFinite(p.reunion) ? p.reunion : PUNTOS_DEFECTO.reunion,
     patrocinio: Number.isFinite(p.patrocinio) ? p.patrocinio : PUNTOS_DEFECTO.patrocinio,
-    seguimiento: Number.isFinite(p.seguimiento) ? p.seguimiento : (PUNTOS_SEGUIMIENTO.centros[id] ?? 0),
+    seguimiento: HISTORICAS_SIN_PUNTOS.includes(id) ? 0 : Number.isFinite(p.seguimiento) ? p.seguimiento : (PUNTOS_SEGUIMIENTO.centros[id] ?? 0),
     historicasSinPuntos: HISTORICAS_SIN_PUNTOS.includes(id),
     propio: !!centros.find((c) => c.id === id)?.puntos,
   }
@@ -259,6 +265,8 @@ function evaluarQuincenas(hist, companies, hastaIso, users = []) {
         if (h.accion === 'estado' && h.estado_nuevo) estado = h.estado_nuevo
       }
       if (!QUINCENA.activos.includes(estado)) continue
+      // Si se la quitaron (o se la pasaron) antes de acabar la quincena, no se le exige
+      if (duenoEn(c, fin) !== dueno) continue
       const tocada = filas.some((h) => {
         const t = new Date(h.creado)
         return t >= ini && t < fin && h.usuario_id === dueno && QUINCENA.cuentan.includes(h.accion)
@@ -309,8 +317,9 @@ async function traerAjustes(centro) {
 // historial completo). Solo empresa, fecha y nombre de quien la llevaba antes. Si aún no existe la
 // función, devuelve [] y las quincenas se calculan con el responsable actual, como antes.
 async function traerCambiosResponsable() {
-  const { data, error } = await supabase.rpc('crm_cambios_responsable')
-  if (error || !Array.isArray(data)) return []
+  // Paginado: Supabase devuelve como mucho 1000 filas por llamada y hay más de 2000 cambios
+  const data = await traerTodo(() => supabase.rpc('crm_cambios_responsable').order('creado').order('empresa_id')).catch(() => null)
+  if (!Array.isArray(data)) return []
   return data.map((r, i) => ({ id: -1 - i, empresa_id: r.empresa_id, creado: r.creado, accion: 'responsable', detalle: `${r.de} → ` }))
 }
 
@@ -1113,8 +1122,12 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
     }
     const conNota = nota ? { notas: nota } : {}
     // Al pasar a «Beca conseguida» (o si un admin lo pide) se registran año y nº de prácticas
-    const registrar = isAdmin && ((f.estado === 'beca' && (nueva || empresa.estado !== 'beca')) || addPrac)
+    let registrar = isAdmin && ((f.estado === 'beca' && (nueva || empresa.estado !== 'beca')) || addPrac)
     const anio = parseInt(prac.anio, 10), num = parseInt(prac.num, 10)
+    // Si vuelve a «Beca conseguida» y ese año ya tiene becas, no se suman otra vez sin querer:
+    // para becas nuevas del mismo año está «Añadir más becas»
+    const yaRegistradas = registrar && !addPrac ? practicas.find((p) => p.anio === anio) : null
+    if (yaRegistradas) registrar = false
     if (registrar && (!(anio >= 1990 && anio <= 2100) || !(num > 0))) {
       setErr('Indica el año y el número de prácticas conseguidas.')
       return
@@ -1155,6 +1168,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
           ? `+${num} beca${num !== 1 ? 's' : ''} ✓ · ${totalAnio} en ${anio}`
           : `${num} beca${num !== 1 ? 's' : ''} en ${anio} registrada${num !== 1 ? 's' : ''} ✓ · ya es empresa histórica`)
       }
+      if (yaRegistradas) mensaje = `Guardado. Ya había ${yaRegistradas.num_practicas} beca${yaRegistradas.num_practicas !== 1 ? 's' : ''} registrada${yaRegistradas.num_practicas !== 1 ? 's' : ''} en ${anio}: no se han sumado otra vez. Si son nuevas, usa «Añadir más becas».`
       onSaved(mensaje)
     } catch (e) {
       // La base de datos también impide CIF repetidos (por si la empresa no se ve desde esta cuenta)
@@ -1758,16 +1772,17 @@ function GraficaEmpresas({ users, companies }) {
 }
 
 // Puntos por persona en [desde, hasta]. Lo usan el panel de admin (Actividad) y el Ranking.
-// Cada empresa suma PUNTOS_ESTADO del estado en el que la dejó cada persona que la ha llevado, si ese
-// estado lo consiguió mientras la llevaba ella:
-//  · quien la tiene ahora suma el estado actual (si no ha cambiado de manos, es lo de siempre);
-//  · si se la quitan, se queda los puntos del estado en que la dejó, y quien la recibe solo suma si la
-//    cambia de estado (entonces se lleva el valor completo del estado nuevo);
-//  · un cambio de estado guardado a la vez que el cambio de responsable cuenta para quien la recibe.
+// Cada empresa puntúa UNA sola vez, según su estado actual (PUNTOS_ESTADO o el baremo del centro), y
+// para quien la llevaba cuando se hizo el último cambio de estado:
+//  · si se reasigna, quien la llevaba conserva sus puntos hasta que el nuevo responsable le cambie el estado;
+//    entonces pasan enteros al nuevo, y el anterior deja de sumarlos;
+//  · un cambio de estado guardado a la vez que el cambio de responsable cuenta para quien la recibe;
+//  · si no hay registro del estado actual (empresas importadas), puntúa para quien la lleva ahora.
+// «Beca conseguida» vale sus puntos por cada beca registrada por un admin (0 si no hay ninguna registrada).
 // Cuenta en el periodo en el que se llegó a ese estado. Si no hay registro de cuándo, solo en periodos
 // que empiezan a inicio de curso o antes.
-// Además, las quincenas cerradas dentro del periodo suman PUNTOS.quincena si se cumplieron, y cada
-// seguimiento (nota sin cambio de estado) suma baremo.seguimiento según PUNTOS_SEGUIMIENTO.
+// Además, las quincenas cerradas dentro del periodo suman baremo.quincena si se cumplieron, y en los
+// centros que lo tengan, cada seguimiento (nota sin cambio de estado) suma baremo.seguimiento.
 function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_DEFECTO, asistencias = [], patrocinios = [], grupos = [], ajustes = [] }) {
   const ini = new Date(desde + 'T00:00:00')
   const fin = new Date(diaMas(hasta, 1) + 'T00:00:00')
@@ -1800,14 +1815,15 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
     const dentro = cuando ? new Date(cuando) >= ini && new Date(cuando) < fin : desde <= INICIO_CURSO()
     if (!dentro) return
     const r = de(dueno)
-    const nBecas = estado === 'beca' ? becasDe(c, cuando) : 0
+    const nBecas = estado === 'beca' ? becasRegistradas(c, cuando) : 0
+    const sinRegistrar = estado === 'beca' && nBecas === 0
     const sinPuntos = nBecas > 0 && baremo.historicasSinPuntos && yaEraHistorica(c, cuando)
-    const total = sinPuntos ? 0 : nBecas > 1 ? pts * nBecas : pts
+    const total = sinPuntos || sinRegistrar ? 0 : nBecas > 1 ? pts * nBecas : pts
     r.puntos += total
     if (CONTACTADAS.includes(estado)) r.contactadas++; else r.cerradas++
     r.becas += nBecas
     r.filas.push({ id: `e-${c.id}-${dueno}`, tipo: 'empresa', empresa_nombre: c.nombre, estado, creado: cuando, puntos: total,
-      detalle: [nBecas > 1 ? `${nBecas} becas` : '', sinPuntos ? 'ya era histórica: no puntúa' : '', nota].filter(Boolean).join(' · ') })
+      detalle: [nBecas > 1 ? `${nBecas} becas` : '', sinPuntos ? 'ya era histórica: no puntúa' : '', sinRegistrar ? 'falta que un admin registre las becas' : '', nota].filter(Boolean).join(' · ') })
   }
 
   for (const c of companies) {
@@ -1819,31 +1835,19 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
       sumarEmpresa(c, c.responsable, c.estado, l && l.estado_nuevo === c.estado ? l.creado : null, '')
       continue
     }
-    // Tramos: [desde, hasta) de cada persona que la ha llevado; el último es quien la tiene ahora
-    let inicio = null
-    const tramos = cambios.map((h) => {
-      const nombre = h.detalle.split(' → ')[0].trim().toLowerCase()
-      const t = { dueno: nombre === 'sin asignar' ? null : (idDeNombre.get(nombre) || null), desde: inicio, hasta: new Date(h.creado) }
-      inicio = t.hasta
-      return t
-    })
-    tramos.push({ dueno: c.responsable || null, desde: inicio, hasta: null })
-    const porDueno = new Map()   // si alguien la ha llevado dos veces, cuenta solo su última vez
-    for (const t of tramos) {
-      // Último cambio de estado hecho mientras la llevaba esa persona
-      let ultimo = null
-      for (const h of estados) {
-        const m = new Date(h.creado)
-        if (t.desde && m < t.desde) continue
-        if (t.hasta && m >= t.hasta) break
-        ultimo = h
-      }
-      if (!ultimo) continue
-      const estado = t.hasta ? ultimo.estado_nuevo : c.estado
-      if (!t.hasta && ultimo.estado_nuevo !== c.estado) continue
-      if (t.dueno) porDueno.set(t.dueno, [estado, ultimo.creado, t.hasta ? `la llevó hasta el ${fechaCorta(isoDia(t.hasta))}` : ''])
+    // Último cambio de estado; si no coincide con el estado actual, no hay registro fiable de quién lo puso
+    const ultimo = estados[estados.length - 1]
+    if (ultimo.estado_nuevo !== c.estado) { sumarEmpresa(c, c.responsable, c.estado, null, ''); continue }
+    // Quién la llevaba en ese momento: quien sale a la izquierda del primer cambio de responsable POSTERIOR
+    // (uno a la vez que el cambio de estado no cuenta: ese estado ya es de quien la recibe)
+    const sig = cambios.find((h) => new Date(h.creado) > new Date(ultimo.creado))
+    let dueno = c.responsable || null, nota = ''
+    if (sig) {
+      const nombre = sig.detalle.split(' → ')[0].trim().toLowerCase()
+      dueno = nombre === 'sin asignar' ? null : (idDeNombre.get(nombre) || null)
+      nota = `la llevó hasta el ${fechaCorta(isoDia(new Date(sig.creado)))}`
     }
-    for (const [dueno, [estado, cuando, nota]] of porDueno) sumarEmpresa(c, dueno, estado, cuando, nota)
+    sumarEmpresa(c, dueno, c.estado, ultimo.creado, nota)
   }
 
   // Si el centro ha puesto la quincena a 0, no hay bonus de quincena
@@ -2169,7 +2173,8 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
       )}
 
       <p className="text-xs text-slate-400 mt-4 leading-relaxed">
-        Baremo de este centro (por empresa, según su estado actual y para quien la tiene asignada): {textoBaremo(baremo)}.
+        Baremo de este centro (cada empresa una sola vez, según su estado actual, para quien la llevaba cuando se hizo el último cambio de estado): {textoBaremo(baremo)}.
+        {' '}Si se reasigna, el anterior conserva los puntos hasta que el nuevo responsable le cambie el estado. Cada beca cuenta cuando un admin la registra.
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         Si una empresa vuelve a un estado anterior, sus puntos bajan. Las altas no puntúan.
         {baremo.seguimiento > 0
@@ -2308,7 +2313,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
     Promise.all([
       supabase.rpc('ranking_datos', { p_hasta: hasta }),
       // Nº de becas por empresa (si aún no se ha ejecutado migracion_varias_becas.sql, cada beca cuenta 1)
-      supabase.rpc('crm_becas_empresas').then((r) => r, () => ({ data: null })),
+      traerTodo(() => supabase.rpc('crm_becas_empresas').order('empresa_id').order('anio')).then((data) => ({ data }), () => ({ data: null })),
     ]).then(([{ data, error }, { data: pracs }]) => {
       if (error) { setErr('No se ha podido cargar el ranking. ¿Se ha ejecutado migracion_ranking.sql en Supabase?'); setDatos({ hist: [], empresas: [] }); return }
       const d = data || { hist: [], empresas: [] }
@@ -2373,7 +2378,8 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
         })}
       </div>
       <p className="text-xs text-slate-500 px-1">
-        Cada empresa que llevas puntúa según su estado actual: {textoBaremo(baremo)}.
+        Cada empresa puntúa una sola vez, según su estado actual, para quien hizo el último cambio de estado mientras la llevaba: {textoBaremo(baremo)}.
+        {' '}Cada beca cuenta cuando un admin la registra.
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         {baremo.quincena > 0 && <> Quincena de seguimiento cumplida: +{baremo.quincena}.</>}
         {baremo.seguimiento > 0 && <> Cada seguimiento con nota sin cambiar el estado: +{baremo.seguimiento} (solo en tus empresas).</>}
@@ -2391,14 +2397,15 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
 const CENTROS_RANKING_CLUB = ['TLMA']
 
 function PestanaRanking(props) {
-  const [vista, setVista] = useState('crm')
   const conClub = CENTROS_RANKING_CLUB.includes(props.centro)
+  // En los centros con ranking del club, ese es el oficial y es el que se abre primero
+  const [vista, setVista] = useState(conClub ? 'club' : 'crm')
   return (
     <div className="space-y-4">
       {conClub && (
         <div className="max-w-2xl mx-auto flex justify-center">
           <div className="inline-flex gap-1 bg-white border border-slate-200 rounded-full p-1 shadow-sm">
-            {[['crm', 'Ranking del CRM'], ['club', 'Ranking total del club']].map(([id, label]) => (
+            {[['club', 'Ranking oficial del club'], ['crm', 'Cálculo del CRM']].map(([id, label]) => (
               <button key={id} onClick={() => setVista(id)}
                 className={`px-3.5 py-1.5 rounded-full text-sm font-semibold transition-colors ${vista === id ? 'bg-[#0e2d4d] text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
                 {label}
@@ -2406,6 +2413,9 @@ function PestanaRanking(props) {
             ))}
           </div>
         </div>
+      )}
+      {conClub && vista === 'crm' && (
+        <p className="max-w-2xl mx-auto text-xs text-slate-500 px-1">Cálculo automático del CRM, orientativo. El ranking oficial es el del club.</p>
       )}
       {conClub && vista === 'club' ? <RankingClub {...props} /> : <Ranking {...props} />}
     </div>
@@ -5106,12 +5116,12 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
   const centroDeUsuario = (id) => { const u = porId.get(id); return u ? (u.centro || 'TLMA') : null } // null = ya no está en el CRM
   const empresaPorId = new Map(companies.map((c) => [c.id, c]))
 
-  // Contactos únicos (estado + nota del mismo seguimiento = uno). Solo cuentan los que llevan
-  // una nota escrita: un cambio de estado suelto, sin nota, no es un contacto.
+  // Contacto = una empresa, una persona y un día, con nota o cambio de estado (guardar varias veces el
+  // mismo día cuenta una). Es la misma definición que usa la quincena.
   const contactos = (() => {
     const m = new Map()
     for (const h of hist || []) {
-      const k = claveSeg(h)
+      const k = `${h.empresa_id}|${h.usuario_id}|${isoDia(new Date(h.creado))}`
       const c = m.get(k) || {
         empresa_id: h.empresa_id, empresa_nombre: h.empresa_nombre, usuario_id: h.usuario_id,
         usuario_nombre: porId.get(h.usuario_id)?.nombre || h.usuario_nombre || 'Alguien que ya no está',
@@ -5121,7 +5131,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
       if (h.accion === 'nota' && String(h.detalle ?? '').trim()) c.conNota = true
       m.set(k, c)
     }
-    return [...m.values()].filter((c) => c.conNota).sort((a, b) => a.creado.localeCompare(b.creado))
+    return [...m.values()].sort((a, b) => a.creado.localeCompare(b.creado))
   })()
   const enVista = todos ? contactos : contactos.filter((c) => c.centro === verEf)
   const miembros = todos ? users : users.filter((u) => (u.centro || 'TLMA') === verEf)
@@ -5129,16 +5139,14 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
   // Cifras de cabecera
   const activos = new Set(enVista.filter((c) => porId.has(c.usuario_id)).map((c) => c.usuario_id))
   const empresasTocadas = new Set(enVista.map((c) => c.empresa_id))
-  // Una empresa puede dar varias becas: se suman las prácticas registradas (becasDe), no las empresas
-  const sumaBecas = (lista) => {
-    const m = new Map()
-    for (const c of lista) if (c.estado_nuevo === 'beca' && !m.has(c.empresa_id)) m.set(c.empresa_id, c.creado)
-    let t = 0
-    // Como en el Ranking: solo empresas que siguen existiendo y siguen en «Beca conseguida»
-    for (const [id, cuando] of m) { const e = empresaPorId.get(id); if (e?.estado === 'beca') t += becasDe(e, cuando) }
-    return t
-  }
-  const becas = sumaBecas(enVista)
+  // Becas del periodo: prácticas registradas por un admin entre las dos fechas, en las empresas del centro,
+  // estén en el estado que estén (una empresa puede dar varias)
+  const iniP = new Date(desde + 'T00:00:00'), finP = new Date(diaMas(hasta, 1) + 'T00:00:00')
+  const sumaBecas = (centro) => companies
+    .filter((c) => (centro === TODOS ? !!c.centro : c.centro === centro))
+    .reduce((t, c) => t + (c.practicas || []).filter((p) => p.creado && new Date(p.creado) >= iniP && new Date(p.creado) < finP)
+      .reduce((u, p) => u + (p.num_practicas || 0), 0), 0)
+  const becas = sumaBecas(verEf)
   const media = empresasTocadas.size ? (enVista.length / empresasTocadas.size).toLocaleString('es-ES', { maximumFractionDigits: 1 }) : '0'
   const pct = (a, b) => b ? Math.round((a / b) * 100) : 0
 
@@ -5158,7 +5166,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
       id, nombre: id ? (centros.find((c) => c.id === id)?.nombre || id) : 'Gente que ya no está en el CRM',
       miembros: gente.length, activos: id ? act.size : 0, contactos: suyos.length,
       empresas: new Set(suyos.map((c) => c.empresa_id)).size,
-      becas: sumaBecas(suyos),
+      becas: id ? sumaBecas(id) : 0,
     }
   }).filter((r) => r.id || r.contactos)
 
@@ -5202,7 +5210,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
       const tip = `${pct(e.valor, empresasVista.length)} % de las ${empresasVista.length} empresas`
       if (e.id !== 'beca' || !e.valor) return { ...e, tip }
       // En «Beca conseguida» se ven las becas, no solo las empresas (una puede dar varias)
-      const nBecas = empresasVista.filter((c) => c.estado === 'beca').reduce((t, c) => t + becasDe(c), 0)
+      const nBecas = empresasVista.filter((c) => c.estado === 'beca').reduce((t, c) => t + practicasTotales(c), 0)
       return nBecas === e.valor ? { ...e, tip } : {
         ...e, texto: `${e.valor} · ${nBecas} becas`,
         tip: `${e.valor} empresa${e.valor !== 1 ? 's' : ''} con ${nBecas} becas en total (${tip})`,
@@ -5211,7 +5219,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
 
   // Empresas que están ahora en «Beca conseguida», con su nombre (tampoco depende de las fechas)
   const conBeca = empresasVista.filter((c) => c.estado === 'beca')
-    .map((c) => ({ id: c.id, nombre: c.nombre, centro: c.centro, persona: porId.get(c.responsable)?.nombre || '', n: becasDe(c) }))
+    .map((c) => ({ id: c.id, nombre: c.nombre, centro: c.centro, persona: porId.get(c.responsable)?.nombre || '', n: practicasTotales(c) }))
     .sort((a, b) => b.n - a.n || a.nombre.localeCompare(b.nombre, 'es'))
   const totalConBeca = conBeca.reduce((t, e) => t + e.n, 0)
 
@@ -5295,10 +5303,10 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
         <>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
             <Cifra valor={`${activos.size}/${miembros.length}`} label="Personas que han contactado" sub={`${pct(activos.size, miembros.length)} % del ${todos ? 'total' : 'centro'}`} />
-            <Cifra valor={enVista.length} label="Contactos" sub="notas y cambios de estado" />
+            <Cifra valor={enVista.length} label="Contactos" sub="empresa, persona y día" />
             <Cifra valor={empresasTocadas.size} label="Empresas contactadas" sub="distintas" />
             <Cifra valor={media} label="Contactos por empresa" sub="de media" />
-            <Cifra valor={becas} label="Becas conseguidas" sub="en el periodo" />
+            <Cifra valor={becas} label="Becas registradas" sub="en el periodo" />
           </div>
 
           <Tarjeta titulo="Contactos por semana" sub={todos ? 'Cada línea es un centro. Pasa el ratón para ver los números de cada semana.' : 'Pasa el ratón para ver los números de cada semana.'}
@@ -5378,7 +5386,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
           </div>
 
           <Tarjeta titulo="Empresas con becas conseguidas"
-            sub={`${conBeca.length ? `${conBeca.length} empresa${conBeca.length !== 1 ? 's' : ''} · ${totalConBeca} beca${totalConBeca !== 1 ? 's' : ''}. ` : ''}Las que están ahora en «Beca conseguida»: no depende de las fechas.`}
+            sub={`${conBeca.length ? `${conBeca.length} empresa${conBeca.length !== 1 ? 's' : ''} · ${totalConBeca} beca${totalConBeca !== 1 ? 's' : ''}. ` : ''}Las que están ahora en «Beca conseguida», con todas sus prácticas registradas: no depende de las fechas.`}
             acciones={conBeca.length > 0 && <BtnMini onClick={exportarBecas}><FileSpreadsheet className="w-3.5 h-3.5" />CSV</BtnMini>}>
             {conBeca.length === 0 ? <p className="text-sm text-slate-400">Todavía no hay ninguna empresa con beca conseguida.</p> : (
               <div className="overflow-x-auto">
@@ -5401,7 +5409,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
                           </td>
                         )}
                         <td className={`pr-3 ${e.persona ? 'text-slate-500' : 'text-slate-400 italic'}`}>{e.persona || 'Sin asignar'}</td>
-                        <td className="text-right font-bold tabular-nums text-emerald-700">{e.n}</td>
+                        <td className={`text-right tabular-nums ${e.n ? 'font-bold text-emerald-700' : 'text-amber-700 text-xs'}`}>{e.n || 'sin registrar'}</td>
                       </tr>
                     ))}
                   </tbody>
