@@ -272,7 +272,7 @@ function evaluarQuincenas(hist, companies, hastaIso, users = []) {
       if (duenoEn(c, fin) !== dueno) continue
       const tocada = filas.some((h) => {
         const t = new Date(h.creado)
-        return t >= ini && t < fin && h.usuario_id === dueno && QUINCENA.cuentan.includes(h.accion)
+        return t >= ini && t < fin && QUINCENA.cuentan.includes(h.accion) // lo apunte quien lo apunte
       })
       const p = (porPersona[dueno] ||= { total: 0, hechas: 0, faltan: [] })
       p.total++
@@ -1869,7 +1869,9 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
     }
   }
 
-  // Seguimientos: nota sin cambio de estado, de quien llevaba la empresa en ese momento (cada una cuenta)
+  // Seguimientos: nota sin cambio de estado. Cuentan para quien llevaba la empresa en ese momento, la escriba
+  // quien la escriba (un admin, un compañero…). Si la empresa cambia de manos, el anterior conserva los suyos
+  // y el nuevo empieza desde 0 en esa empresa.
   if (baremo.seguimiento > 0) {
     const duenoEn = duenoEnFecha(todo, users)
     const empresa = new Map(companies.map((c) => [c.id, c]))   // las empresas borradas no cuentan
@@ -1882,20 +1884,22 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
       const momento = new Date(h.creado)
       if (desdeSeg && momento < desdeSeg) continue
       const c = empresa.get(h.empresa_id)
-      if (duenoEn(c, momento) !== h.usuario_id) continue
+      const dueno = duenoEn(c, momento)
+      if (!dueno) continue
       if (momento < ini || momento >= fin) continue
       // Como mucho 1 por empresa y semana: la primera nota de la semana cuenta, las demás no
-      const semana = `${h.empresa_id}|${h.usuario_id}|${isoDia(lunesDe(momento))}`
+      const semana = `${h.empresa_id}|${dueno}|${isoDia(lunesDe(momento))}`
       if (yaContadas.has(semana)) continue
       yaContadas.add(semana)
-      const r = de(h.usuario_id)
+      const r = de(dueno)
       r.seguimientos++
       // Cada 3 contactos semanales (el 3º, el 6º…) suman los puntos; los demás cuentan pero no suman todavía
       const pts = r.seguimientos % SEGUIMIENTOS_POR_PUNTO === 0 ? baremo.seguimiento : 0
       r.puntos += pts
       const texto = typeof h.detalle === 'string' ? h.detalle.replace(/\s+/g, ' ').trim() : ''
+      const deOtro = h.usuario_id !== dueno ? `apuntado por ${users.find((u) => u.id === h.usuario_id)?.nombre || h.usuario_nombre || 'otra persona'}` : ''
       r.filas.push({ id: `s-${h.id ?? claveSeg(h)}`, tipo: 'seguimiento', empresa_nombre: c.nombre, creado: h.creado, puntos: pts,
-        detalle: texto.length > 60 ? texto.slice(0, 60) + '…' : texto })
+        detalle: [deOtro, texto.length > 60 ? texto.slice(0, 60) + '…' : texto].filter(Boolean).join(' · ') })
     }
   }
 
@@ -2110,7 +2114,7 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
                 <th className="font-medium pb-2" title="Empresas cerradas: más adelante, otra comunidad, ya no existe, no quieren o beca">Cerradas</th>
                 <th className="font-medium pb-2">Becas</th>
                 {conQuincena && <th className="font-medium pb-2" title="Quincenas de seguimiento cumplidas">Quinc.</th>}
-                {conSeg && <th className="font-medium pb-2" title="Seguimientos: contactos sin cambio de estado en sus propias empresas, como mucho 1 por empresa y semana. Cada 3 suman 1 punto">Seguim.</th>}
+                {conSeg && <th className="font-medium pb-2" title="Seguimientos: contactos sin cambio de estado en las empresas que lleva (los apunte quien los apunte), como mucho 1 por empresa y semana. Cada 3 suman 1 punto">Seguim.</th>}
                 <th className="font-medium pb-2" title="Reuniones a las que ha ido">Reun.</th>
                 <th className="font-medium pb-2" title="Patrocinios firmados que ha conseguido">Patr.</th>
                 <th className="font-medium pb-2" title="Puntos de la rúbrica de Grupos de Trabajo">Grupos</th>
@@ -2189,8 +2193,8 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         Si una empresa vuelve a un estado anterior, sus puntos bajan. Las altas no puntúan.
         {baremo.seguimiento > 0
-          ? <> Cada seguimiento (nota sin cambiar el estado) cuenta como mucho una vez por empresa y semana (de lunes a domingo), solo si la empresa
-            era suya en ese momento; cada {SEGUIMIENTOS_POR_PUNTO} seguimientos suman +{baremo.seguimiento}{PUNTOS_SEGUIMIENTO.desde ? `, desde el ${fechaCorta(PUNTOS_SEGUIMIENTO.desde)}` : ''}.</>
+          ? <> Cada seguimiento (nota sin cambiar el estado) cuenta como mucho una vez por empresa y semana (de lunes a domingo) para quien llevaba
+            la empresa en ese momento, lo apunte quien lo apunte; si cambia de manos, el anterior conserva los suyos y el nuevo empieza de 0; cada {SEGUIMIENTOS_POR_PUNTO} seguimientos suman +{baremo.seguimiento}{PUNTOS_SEGUIMIENTO.desde ? `, desde el ${fechaCorta(PUNTOS_SEGUIMIENTO.desde)}` : ''}.</>
           : <> Las notas sin cambio de estado no puntúan.</>}
         {baremo.quincena > 0
           ? <> Aparte, quincena de seguimiento cumplida +{baremo.quincena} (cada {QUINCENA.dias} días desde el {fechaCorta(QUINCENA.inicio)}:
@@ -2393,7 +2397,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
         {' '}Cada beca cuenta cuando un admin la registra.
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         {baremo.quincena > 0 && <> Quincena de seguimiento cumplida: +{baremo.quincena}.</>}
-        {baremo.seguimiento > 0 && <> Seguimientos (nota sin cambiar el estado, como mucho 1 por empresa y semana, solo en tus empresas): +{baremo.seguimiento} cada {SEGUIMIENTOS_POR_PUNTO}.</>}
+        {baremo.seguimiento > 0 && <> Seguimientos (nota sin cambiar el estado en las empresas que llevas, la escriba quien la escriba; como mucho 1 por empresa y semana): +{baremo.seguimiento} cada {SEGUIMIENTOS_POR_PUNTO}.</>}
         {' '}Cada reunión a la que vas suma sus puntos (normalmente +{baremo.reunion}).
         {' '}Patrocinio firmado: +{baremo.patrocinio}. Grupos de trabajo: hasta {RUBRICA_MAX} por la rúbrica.
       </p>
