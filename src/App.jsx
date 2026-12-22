@@ -123,9 +123,11 @@ const PUNTOS = {
 // Si en el mismo guardado se escribe la nota y se cambia el estado, es un cambio de estado, no un seguimiento.
 // centros: puntos por seguimiento en cada centro (los que no estén, 0).
 // desde: a partir de qué día cuenta ('' = todo el historial).
-// Seguimientos (notas sin cambio de estado): como mucho 1 punto por empresa y semana (de lunes a
-// domingo) para quien la lleva. Contactar varias veces la misma semana suma 1; volver a llamar otra semana, otro.
+// Seguimientos (notas sin cambio de estado) para quien lleva la empresa: cada empresa cuenta como mucho
+// 1 contacto por semana (de lunes a domingo), y cada SEGUIMIENTOS_POR_PUNTO contactos suman los puntos
+// del centro (1 en TLMA). Escribir varias notas la misma semana a la misma empresa cuenta 1 contacto.
 const PUNTOS_SEGUIMIENTO = { centros: { TLMA: 1 }, desde: '' }
+const SEGUIMIENTOS_POR_PUNTO = 3
 // En estos centros, las becas de empresas que YA eran históricas (nos dieron prácticas en un año anterior
 // al de la beca, o sin año apuntado) no dan puntos. Al conseguir una beca la empresa también pasa a ser
 // histórica, por eso se mira el año de las prácticas y no la marca «Histórica». El resto de estados puntúa igual.
@@ -1888,9 +1890,11 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
       yaContadas.add(semana)
       const r = de(h.usuario_id)
       r.seguimientos++
-      r.puntos += baremo.seguimiento
+      // Cada 3 contactos semanales (el 3º, el 6º…) suman los puntos; los demás cuentan pero no suman todavía
+      const pts = r.seguimientos % SEGUIMIENTOS_POR_PUNTO === 0 ? baremo.seguimiento : 0
+      r.puntos += pts
       const texto = typeof h.detalle === 'string' ? h.detalle.replace(/\s+/g, ' ').trim() : ''
-      r.filas.push({ id: `s-${h.id ?? claveSeg(h)}`, tipo: 'seguimiento', empresa_nombre: c.nombre, creado: h.creado, puntos: baremo.seguimiento,
+      r.filas.push({ id: `s-${h.id ?? claveSeg(h)}`, tipo: 'seguimiento', empresa_nombre: c.nombre, creado: h.creado, puntos: pts,
         detalle: texto.length > 60 ? texto.slice(0, 60) + '…' : texto })
     }
   }
@@ -2106,7 +2110,7 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
                 <th className="font-medium pb-2" title="Empresas cerradas: más adelante, otra comunidad, ya no existe, no quieren o beca">Cerradas</th>
                 <th className="font-medium pb-2">Becas</th>
                 {conQuincena && <th className="font-medium pb-2" title="Quincenas de seguimiento cumplidas">Quinc.</th>}
-                {conSeg && <th className="font-medium pb-2" title="Seguimientos: notas sin cambio de estado en sus propias empresas">Seguim.</th>}
+                {conSeg && <th className="font-medium pb-2" title="Seguimientos: contactos sin cambio de estado en sus propias empresas, como mucho 1 por empresa y semana. Cada 3 suman 1 punto">Seguim.</th>}
                 <th className="font-medium pb-2" title="Reuniones a las que ha ido">Reun.</th>
                 <th className="font-medium pb-2" title="Patrocinios firmados que ha conseguido">Patr.</th>
                 <th className="font-medium pb-2" title="Puntos de la rúbrica de Grupos de Trabajo">Grupos</th>
@@ -2185,8 +2189,8 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         Si una empresa vuelve a un estado anterior, sus puntos bajan. Las altas no puntúan.
         {baremo.seguimiento > 0
-          ? <> Cada seguimiento (nota sin cambiar el estado) suma +{baremo.seguimiento} a quien lo escribe, como mucho una vez por empresa
-            y semana (de lunes a domingo), y solo si la empresa era suya en ese momento{PUNTOS_SEGUIMIENTO.desde ? `, desde el ${fechaCorta(PUNTOS_SEGUIMIENTO.desde)}` : ''}.</>
+          ? <> Cada seguimiento (nota sin cambiar el estado) cuenta como mucho una vez por empresa y semana (de lunes a domingo), solo si la empresa
+            era suya en ese momento; cada {SEGUIMIENTOS_POR_PUNTO} seguimientos suman +{baremo.seguimiento}{PUNTOS_SEGUIMIENTO.desde ? `, desde el ${fechaCorta(PUNTOS_SEGUIMIENTO.desde)}` : ''}.</>
           : <> Las notas sin cambio de estado no puntúan.</>}
         {baremo.quincena > 0
           ? <> Aparte, quincena de seguimiento cumplida +{baremo.quincena} (cada {QUINCENA.dias} días desde el {fechaCorta(QUINCENA.inicio)}:
@@ -2389,7 +2393,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
         {' '}Cada beca cuenta cuando un admin la registra.
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
         {baremo.quincena > 0 && <> Quincena de seguimiento cumplida: +{baremo.quincena}.</>}
-        {baremo.seguimiento > 0 && <> Seguimiento con nota sin cambiar el estado: +{baremo.seguimiento} por empresa y semana como mucho (solo en tus empresas).</>}
+        {baremo.seguimiento > 0 && <> Seguimientos (nota sin cambiar el estado, como mucho 1 por empresa y semana, solo en tus empresas): +{baremo.seguimiento} cada {SEGUIMIENTOS_POR_PUNTO}.</>}
         {' '}Cada reunión a la que vas suma sus puntos (normalmente +{baremo.reunion}).
         {' '}Patrocinio firmado: +{baremo.patrocinio}. Grupos de trabajo: hasta {RUBRICA_MAX} por la rúbrica.
       </p>
