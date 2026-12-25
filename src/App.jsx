@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, Fragment } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, Fragment } from 'react'
 import { supabase } from './supabase'
 import {
   Building2, Plus, Search, LogOut, Pencil, Trash2, X, ChevronRight,
@@ -5079,8 +5079,10 @@ function descargarPng(svg, nombre, { titulo = '', sub = '', leyenda = [] } = {})
 function useAncho(min = 300) {
   const ref = useRef(null)
   const [ancho, setAncho] = useState(720)
-  useEffect(() => {
+  // Se mide antes de pintar: si no, en el móvil la gráfica salía un momento a 720 px y ensanchaba la página
+  useLayoutEffect(() => {
     const el = ref.current
+    if (el?.clientWidth) setAncho(Math.max(min, el.clientWidth))
     if (!el || typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(([e]) => setAncho(Math.max(min, Math.round(e.contentRect.width))))
     ro.observe(el)
