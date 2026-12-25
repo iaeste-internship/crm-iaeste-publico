@@ -5,7 +5,7 @@ import {
   Shield, User, Save, Mail, Phone, AlertCircle, KeyRound, Download, CalendarClock, Send, FileSpreadsheet, Trophy,
   History, UserPlus, UserMinus, Inbox, MapPin, Star, AlertTriangle, CalendarCheck, Check, Lock, LockOpen,
   Lightbulb, PlaneTakeoff, PlaneLanding, ArrowUpDown, Clock, BarChart3, Sparkles,
-  CalendarDays, ChevronLeft, ExternalLink, Handshake, PartyPopper, Megaphone, Users, Moon,
+  CalendarDays, ChevronLeft, ExternalLink, Handshake, Menu, SlidersHorizontal, PartyPopper, Megaphone, Users, Moon,
 } from 'lucide-react'
 
 // ---------- Config ----------
@@ -13,20 +13,20 @@ const ESTADOS = [
   { id: 'sin_contactar', label: 'Sin contactar', color: 'bg-slate-100 text-slate-600 border-slate-200', dot: 'bg-slate-400' },
   { id: 'no_contesta', label: 'No lo cogen', color: 'bg-cyan-50 text-cyan-700 border-cyan-200', dot: 'bg-cyan-500' },
   // Ningún teléfono de la empresa funciona (no existe / no da línea): sigue en seguimiento para probar por mail
-  { id: 'sin_telefono', label: 'Sin teléfono activo', color: 'bg-sky-50 text-sky-800 border-sky-300', dot: 'bg-sky-700' },
+  { id: 'sin_telefono', label: 'Sin teléfono activo', color: 'bg-indigo-50 text-indigo-700 border-indigo-200', dot: 'bg-indigo-500' },
   { id: 'mail_enviado', label: 'Mail enviado', color: 'bg-yellow-50 text-yellow-700 border-yellow-200', dot: 'bg-yellow-400' },
   { id: 'mas_adelante', label: 'Para más adelante', color: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200', dot: 'bg-fuchsia-500' },
   { id: 'segundo_plazo', oculto: true, label: 'Segundo plazo', color: 'bg-amber-100 text-amber-900 border-amber-300', dot: 'bg-amber-700' },
   { id: 'otra_provincia', label: 'Otra comunidad', color: 'bg-neutral-100 text-neutral-600 border-neutral-300', dot: 'bg-neutral-400' },
-  { id: 'interesados', label: 'Muy interesados', color: 'bg-orange-50 text-orange-700 border-orange-200', dot: 'bg-orange-500' },
-  { id: 'beca', label: 'Beca conseguida', color: 'bg-emerald-50 text-emerald-700 border-emerald-200', dot: 'bg-emerald-500' },
+  { id: 'interesados', label: 'Muy interesados', color: 'bg-teal-50 text-teal-700 border-teal-300', dot: 'bg-teal-500' },
+  { id: 'beca', label: 'Beca conseguida', color: 'bg-emerald-700 text-white border-emerald-700', dot: 'bg-emerald-400' },
   { id: 'no_existe', label: 'Ya no existe', color: 'bg-stone-100 text-stone-500 border-stone-300 line-through', dot: 'bg-stone-400' },
   { id: 'rechazada', label: 'No quieren', color: 'bg-rose-50 text-rose-700 border-rose-200', dot: 'bg-rose-500' },
 ]
 // Apartados de la lista de empresas: cada estado pertenece a uno
 const GRUPOS = [
-  { id: 'disponibles', label: 'Empresas disponibles', estados: ['sin_contactar'] },
-  { id: 'activo', label: 'Seguimiento activo', estados: ['no_contesta', 'sin_telefono', 'mail_enviado', 'segundo_plazo', 'interesados'] },
+  { id: 'disponibles', label: 'Empresas disponibles', corto: 'Disponibles', estados: ['sin_contactar'] },
+  { id: 'activo', label: 'Seguimiento activo', corto: 'Activas', estados: ['no_contesta', 'sin_telefono', 'mail_enviado', 'segundo_plazo', 'interesados'] },
   // «Para más adelante» cuenta como cerrada: no se sigue llamando durante este curso
   { id: 'cerradas', label: 'Cerradas', estados: ['beca', 'rechazada', 'no_existe', 'otra_provincia', 'mas_adelante'] },
   { id: 'historicas', label: 'Históricas', estados: null, historicas: true, soloAdmin: true },
@@ -236,6 +236,7 @@ function duenoEnFecha(hist, users = []) {
   return (c, momento) => {
     const sig = (cambios[c.id] || []).find((h) => new Date(h.creado) >= momento)
     if (!sig) return c.responsable || null
+    if (sig.de_id !== undefined) return sig.de_id // guardado por id: no depende del nombre
     const de = sig.detalle.split(' → ')[0].trim().toLowerCase()
     return de === 'sin asignar' ? null : (idDe.get(de) || null)
   }
@@ -319,11 +320,23 @@ async function traerAjustes(centro) {
 // Cambios de responsable (para las quincenas del Ranking, que los miembros calculan sin acceso al
 // historial completo). Solo empresa, fecha y nombre de quien la llevaba antes. Si aún no existe la
 // función, devuelve [] y las quincenas se calculan con el responsable actual, como antes.
+// Quién llevaba cada empresa antes de cada cambio, por su id y no por su nombre: así los puntos no se
+// pierden si alguien cambia de nombre ni se mezclan si hay dos personas que se llaman igual.
+// Lo guarda migracion_responsables_por_id.sql; sin ella se sigue usando el nombre, como antes.
+const claveCambio = (h) => `${h.empresa_id}|${new Date(h.creado).getTime()}`
+async function traerIdsResponsable() {
+  const filas = await traerTodo(() => supabase.rpc('crm_responsables_ids').order('creado').order('empresa_id')).catch(() => null)
+  return new Map((Array.isArray(filas) ? filas : []).map((r) => [claveCambio(r), r.de || null]))
+}
+const conIds = (hist, ids) => hist.map((h) => (h.accion === 'responsable' && ids.has(claveCambio(h)) ? { ...h, de_id: ids.get(claveCambio(h)) } : h))
 async function traerCambiosResponsable() {
   // Paginado: Supabase devuelve como mucho 1000 filas por llamada y hay más de 2000 cambios
-  const data = await traerTodo(() => supabase.rpc('crm_cambios_responsable').order('creado').order('empresa_id')).catch(() => null)
+  const [data, ids] = await Promise.all([
+    traerTodo(() => supabase.rpc('crm_cambios_responsable').order('creado').order('empresa_id')).catch(() => null),
+    traerIdsResponsable(),
+  ])
   if (!Array.isArray(data)) return []
-  return data.map((r, i) => ({ id: -1 - i, empresa_id: r.empresa_id, creado: r.creado, accion: 'responsable', detalle: `${r.de} → ` }))
+  return conIds(data.map((r, i) => ({ id: -1 - i, empresa_id: r.empresa_id, creado: r.creado, accion: 'responsable', detalle: `${r.de} → ` })), ids)
 }
 
 // Supabase corta cada consulta en 1000 filas aunque pidas más: esto pagina hasta traerlo todo.
@@ -580,6 +593,44 @@ const copiarPlantilla = async (emp, yo, pl) => {
 }
 
 // ---------- UI básicos ----------
+// Cierre de las ventanas: con Escape, con la X o pulsando fuera. Si hay algo escrito sin guardar
+// (sucio), pregunta antes. Mientras hay una ventana abierta, la página de detrás no se mueve.
+const VENTANAS = []
+function useVentana(onClose, sucio = false, pregunta = 'Tienes cambios sin guardar. ¿Cerrar y perderlos?') {
+  const cerrar = () => { if (sucio && !confirm(pregunta)) return; onClose() }
+  const ref = useRef(cerrar)
+  ref.current = cerrar
+  useEffect(() => {
+    const yo = {}
+    VENTANAS.push(yo)
+    document.body.style.overflow = 'hidden'
+    const tecla = (e) => { if (e.key === 'Escape' && VENTANAS[VENTANAS.length - 1] === yo) ref.current() }
+    window.addEventListener('keydown', tecla)
+    return () => {
+      VENTANAS.splice(VENTANAS.indexOf(yo), 1)
+      if (!VENTANAS.length) document.body.style.overflow = ''
+      window.removeEventListener('keydown', tecla)
+    }
+  }, [])
+  return cerrar
+}
+// Cabecera azul marino, igual en todas las pestañas
+const Cabecera = ({ Icono, titulo, children }) => (
+  <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
+    <h2 className="text-lg font-bold flex items-center gap-2"><Icono className="w-5 h-5 text-teal-300 shrink-0" />{titulo}</h2>
+    {children}
+  </div>
+)
+// En el móvil: letra de 16 px en los campos (si no, el iPhone amplía la página al tocarlos) y botones
+// con altura suficiente para el dedo.
+const CSS_MOVIL = `
+html { scrollbar-gutter: stable; }
+.sin-barra { scrollbar-width: none; } .sin-barra::-webkit-scrollbar { display: none; }
+@media (max-width: 639px) {
+  input, select, textarea { font-size: 16px !important; }
+  main button, main select, main a.inline-flex, main input:not([type=checkbox]) { min-height: 2.5rem; }
+  .fixed button, .fixed a.inline-flex { min-height: 2.25rem; }
+}`
 const Badge = ({ estadoId }) => {
   const e = estadoDe(estadoId)
   return (
@@ -718,6 +769,7 @@ function CambiarContrasena({ recuperacion, onClose }) {
     if (recuperacion && !ok) await supabase.auth.signOut()
     onClose()
   }
+  useVentana(recuperacion ? () => {} : cerrar)
   return (
     <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={recuperacion ? undefined : cerrar}>
       <div className="w-full max-w-sm bg-white rounded-2xl shadow-xl p-6 space-y-3" onClick={(e) => e.stopPropagation()}>
@@ -840,16 +892,15 @@ function Auth({ errorEnlace = '' }) {
 
   return (
     <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center p-4">
-      <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-8">
-        <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-xl bg-blue-700 flex items-center justify-center">
-            <Building2 className="w-5 h-5 text-white" />
-          </div>
-          <div>
-            <h1 className="font-bold text-slate-900 leading-tight">CRM IAESTE</h1>
-            <p className="text-xs text-slate-500">Gestión de empresas</p>
+      <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden">
+        <div className="bg-[#0d2b45] text-white flex items-center gap-3 px-8 py-5">
+          <LogoIaeste />
+          <div className="border-l border-white/25 pl-3">
+            <h1 className="font-bold leading-tight">CRM Madrid</h1>
+            <p className="text-xs text-white/70">Gestión de empresas</p>
           </div>
         </div>
+        <div className="p-8 pt-6">
         {modo === 'olvido' ? (
           <div className="mb-5">
             <h2 className="font-semibold text-slate-900">¿Has olvidado tu contraseña?</h2>
@@ -881,7 +932,7 @@ function Auth({ errorEnlace = '' }) {
             <div>
               <Label>Centro</Label>
               <select value={centro} onChange={(e) => setCentro(e.target.value)}
-                className={`w-full px-3 py-2 rounded-lg border text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30 ${centro ? 'border-slate-300 text-slate-900' : 'border-slate-300 text-slate-400'}`}>
+                className={`w-full px-3 py-2 rounded-lg border text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30 ${centro ? 'border-slate-300 text-slate-900' : 'border-slate-300 text-[#5d6d86]'}`}>
                 <option value="">Elige tu comité…</option>
                 {centros.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
               </select>
@@ -894,7 +945,7 @@ function Auth({ errorEnlace = '' }) {
           {modo === 'registro' && (
             <>
               <div><Label>Repite la contraseña</Label><Input type="password" autoComplete="new-password" value={pass2} onChange={(e) => setPass2(e.target.value)} onKeyDown={alPulsarEnter} /></div>
-              <p className="text-[11px] text-slate-400 -mt-1">Mínimo {PASS_MIN} caracteres, con letras y números.</p>
+              <p className="text-[11px] text-[#5d6d86] -mt-1">Mínimo {PASS_MIN} caracteres, con letras y números.</p>
             </>
           )}
           {err && <p className="text-sm text-rose-600 flex items-start gap-1"><AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />{err}</p>}
@@ -927,6 +978,7 @@ function Auth({ errorEnlace = '' }) {
             </>
           )}
         </div>
+        </div>
       </div>
     </div>
   )
@@ -942,7 +994,6 @@ function AccionesContacto({ emp, yo, plantilla = PLANTILLA_DEFECTO, onEmail }) {
     copiarPlantilla(emp, yo, plantilla).then((ok) => {
       setCopiada(ok ? 'ok' : 'error')
       setTimeout(() => setCopiada(null), 8000)
-      // Al enviar el correo se marca la empresa y se cierra la ficha
       onEmail?.(ok ? 'plantilla' : 'plantilla_error')
     })
   }
@@ -1030,10 +1081,10 @@ function TextoSeguimiento({ h, puede, onGuardado, className = '' }) {
     return (
       <div className={className}>
         <textarea autoFocus value={txt} onChange={(e) => setTxt(e.target.value)} rows={3} maxLength={500}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) guardar(); if (e.key === 'Escape') setEditando(false) }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) guardar(); if (e.key === 'Escape') { e.stopPropagation(); setEditando(false) } }}
           className="w-full px-2.5 py-1.5 rounded-lg border border-blue-300 bg-white text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30 resize-none" />
         <div className="flex items-center gap-2 mt-1">
-          <span className="text-[11px] text-slate-400">{txt.length}/500</span>
+          <span className="text-[11px] text-[#5d6d86]">{txt.length}/500</span>
           {err && <span className="text-xs text-rose-600">{err}</span>}
           <span className="flex-1" />
           <button onClick={() => setEditando(false)} className="text-xs text-slate-500 hover:underline">Cancelar</button>
@@ -1049,9 +1100,9 @@ function TextoSeguimiento({ h, puede, onGuardado, className = '' }) {
     <div className={`flex items-start gap-1.5 ${className}`}>
       <div className="flex-1 min-w-0">
         {h.texto ? <p className="text-slate-700 whitespace-pre-wrap break-words">{h.texto}</p>
-          : <p className="text-xs text-slate-400 italic">Sin nota</p>}
+          : <p className="text-xs text-[#5d6d86] italic">Sin nota</p>}
         {editada && (
-          <p className="text-[11px] text-slate-400 mt-0.5">
+          <p className="text-[11px] text-[#5d6d86] mt-0.5">
             Corregida{h.nota.editado_por ? ` por ${h.nota.editado_por}` : ''} · {fecha(h.nota.editado)}
           </p>
         )}
@@ -1059,13 +1110,13 @@ function TextoSeguimiento({ h, puede, onGuardado, className = '' }) {
       </div>
       {puede && (
         <button onClick={abrir} title={h.texto ? 'Corregir la nota' : 'Añadir la nota que faltó'}
-          className="shrink-0 p-1 -mt-0.5 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50">
+          className="shrink-0 w-10 sm:w-auto inline-flex items-center justify-center sm:p-1 sm:-mt-0.5 rounded text-[#5d6d86] hover:text-blue-700 hover:bg-blue-50">
           <Pencil className="w-3.5 h-3.5" />
         </button>
       )}
       {sePuedeQuitar && (
         <button onClick={quitar} disabled={busy} title="Quitar este seguimiento (p. ej. si se guardó dos veces)"
-          className="shrink-0 p-1 -mt-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40">
+          className="shrink-0 w-10 sm:w-auto ml-2 inline-flex items-center justify-center sm:p-1 sm:-mt-0.5 rounded text-[#5d6d86] hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40">
           <Trash2 className="w-3.5 h-3.5" />
         </button>
       )}
@@ -1074,6 +1125,13 @@ function TextoSeguimiento({ h, puede, onGuardado, className = '' }) {
 }
 
 // ---------- Modal de empresa ----------
+// Campos de la ficha que puede cambiar cada uno. Al guardar solo se envían los que se han tocado, para
+// no pisar lo que otra persona haya cambiado mientras tanto en los demás.
+const CAMPOS_MIEMBRO = ['cif', 'contacto', 'email', 'telefono', 'direccion', 'estado', 'proximo_contacto']
+const CAMPOS_ADMIN = ['nombre', 'sector', 'responsable', ...CAMPOS_MIEMBRO]
+const NOMBRE_CAMPO = { nombre: 'el nombre', sector: 'el sector', responsable: 'el responsable', cif: 'el CIF', contacto: 'la persona de contacto',
+  email: 'el email', telefono: 'el teléfono', direccion: 'la dirección', estado: 'el estado', proximo_contacto: 'el próximo contacto' }
+const igualCampo = (a, b) => String(a ?? '').trim() === String(b ?? '').trim()
 function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmin, me, todas = [], onSaved, onDeleted, onClose }) {
   const nueva = !empresa
   const [fForm, setF] = useState(
@@ -1090,6 +1148,14 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
   const practicas = empresa?.practicas || []
   const [hist, setHist] = useState(null) // null = cargando
   const [recargaHist, setRecargaHist] = useState(0) // sube al corregir un seguimiento
+  const [base, setBase] = useState(empresa || {}) // cómo estaba la ficha: sirve para saber qué se ha tocado
+  const [correo, setCorreo] = useState('') // '' | 'email' | 'plantilla' | 'plantilla_error': se ha abierto Gmail
+  const correoPendiente = !!correo && ['sin_contactar', 'no_contesta', 'sin_telefono'].includes(f.estado)
+  const tocada = nueva
+    ? ['nombre', ...CAMPOS_MIEMBRO, 'sector'].some((k) => !igualCampo(f[k], k === 'estado' ? 'sin_contactar' : ''))
+    : (isAdmin ? CAMPOS_ADMIN : CAMPOS_MIEMBRO).some((k) => !igualCampo(f[k], base[k]))
+  const cerrar = useVentana(onClose, tocada || !!nuevaNota.trim() || correoPendiente,
+    correoPendiente ? 'Has abierto el correo pero no has dicho si lo has enviado. ¿Cerrar sin apuntarlo?' : undefined)
 
   useEffect(() => {
     if (nueva) { setHist([]); return }
@@ -1149,10 +1215,26 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
         if (error) throw error
         empresaId = creada.id
       } else {
-        const patch = isAdmin
-          ? { nombre: f.nombre.trim(), cif: f.cif, sector: f.sector, contacto: f.contacto, email: f.email, telefono: f.telefono, direccion: f.direccion, responsable: f.responsable || null, estado: f.estado, ...conNota, proximo_contacto: f.proximo_contacto || null, actualizado_por: me.nombre }
-          : { cif: f.cif, contacto: f.contacto, email: f.email, telefono: f.telefono, direccion: f.direccion, estado: f.estado, ...conNota, proximo_contacto: f.proximo_contacto || null, actualizado_por: me.nombre }
-        const { error } = await supabase.from('empresas').update(patch).eq('id', f.id)
+        const cambiados = {}
+        for (const k of (isAdmin ? CAMPOS_ADMIN : CAMPOS_MIEMBRO)) {
+          if (igualCampo(f[k], base[k])) continue
+          cambiados[k] = k === 'nombre' ? f.nombre.trim() : (k === 'responsable' || k === 'proximo_contacto') ? (f[k] || null) : f[k]
+        }
+        if (!Object.keys(cambiados).length && !nota && !registrar) { onSaved(mensaje || 'No había cambios que guardar'); return }
+        // Se mira cómo está ahora mismo, por si alguien la ha cambiado con la ficha abierta
+        const { data: ahora, error: errAhora } = await supabase.from('empresas').select('*').eq('id', f.id).maybeSingle()
+        if (errAhora) throw errAhora
+        if (!ahora) throw new Error('Esta empresa ya no está en el CRM. Recarga la página.')
+        if (!isAdmin && ahora.responsable !== me.id) throw new Error('Esta empresa ya no la llevas tú, así que no se ha guardado. Recarga la página.')
+        const choques = Object.keys(cambiados).filter((k) => !igualCampo(ahora[k], base[k]) && !igualCampo(ahora[k], cambiados[k]))
+        if (choques.length) {
+          setBase((p) => ({ ...p, ...Object.fromEntries(choques.map((k) => [k, ahora[k]])) }))
+          const valor = (k) => k === 'estado' ? estadoDe(ahora[k]).label : k === 'responsable' ? (nombreResp(ahora[k]) || 'sin asignar') : k === 'proximo_contacto' ? (fechaCorta(ahora[k]) || 'vacío') : (ahora[k] || 'vacío')
+          throw new Error(`${ahora.actualizado_por || 'Alguien'} ha cambiado esto mientras tenías la ficha abierta: ${choques.map((k) => `${NOMBRE_CAMPO[k]} (ahora: ${valor(k)})`).join(', ')}. No se ha guardado nada. Si quieres dejar lo tuyo, vuelve a pulsar Guardar.`)
+        }
+        const { error } = Object.keys(cambiados).length || nota
+          ? await supabase.from('empresas').update({ ...cambiados, ...conNota, actualizado_por: me.nombre }).eq('id', f.id)
+          : { error: null }
         if (error) throw error
       }
       if (registrar) {
@@ -1210,20 +1292,11 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
     onDeleted()
   }
 
-  // Al pulsar «Email» o «Plantilla de contacto» en una empresa existente: se guarda la ficha,
-  // si estaba sin contactar / sin respuesta pasa a «Mail enviado» (cuenta como contacto) y se cierra.
-  const alEnviarCorreo = (tipo) => {
-    if (nueva) return
-    const pasa = ['sin_contactar', 'no_contesta', 'sin_telefono'].includes(f.estado)
-    const cambios = pasa ? { estado: 'mail_enviado' } : {}
-    const notaAuto = pasa ? (tipo === 'email' ? 'Mail enviado' : 'Mail enviado con la plantilla de contacto') : ''
-    const msg = tipo === 'plantilla'
-      ? 'Plantilla copiada: pégala en Gmail con Ctrl+V' + (pasa ? ' · marcada como Mail enviado' : '')
-      : tipo === 'plantilla_error'
-        ? 'No se pudo copiar la plantilla: escríbela a mano en Gmail' + (pasa ? ' · marcada como Mail enviado' : '')
-        : (pasa ? 'Marcada como Mail enviado ✓' : 'Guardado ✓')
-    guardar(cambios, msg, notaAuto)
-  }
+  // «Email» y «Plantilla de contacto» solo abren Gmail. La empresa pasa a «Mail enviado» cuando se
+  // confirma abajo que el correo se ha enviado de verdad.
+  const alEnviarCorreo = (tipo) => { if (!nueva) setCorreo(tipo) }
+  const confirmarCorreo = () => guardar({ estado: 'mail_enviado' }, 'Marcada como Mail enviado ✓',
+    correo === 'plantilla' ? 'Mail enviado con la plantilla de contacto' : 'Mail enviado')
 
   // Atajo «Volver a llamar» (no lo cogen / están indecisos): en un clic apunta el intento como
   // seguimiento (nota automática con la fecha), programa el próximo contacto y guarda.
@@ -1285,21 +1358,21 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
   // Un miembro puede ver todas las empresas, pero solo editar las suyas
   if (!isAdmin && !nueva && empresa.responsable !== me.id) {
     const dato = (Icono, v, href) => v && (
-      <p className="flex items-start gap-2"><Icono className="w-4 h-4 mt-0.5 text-slate-400 shrink-0" />
+      <p className="flex items-start gap-2"><Icono className="w-4 h-4 mt-0.5 text-[#5d6d86] shrink-0" />
         {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline break-all">{v}</a> : <span className="break-words">{v}</span>}</p>
     )
     return (
-      <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
+      <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={cerrar}>
         <div className="w-full max-w-lg bg-white rounded-2xl shadow-xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
           <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 sticky top-0 bg-white rounded-t-2xl">
             <h2 className="font-bold text-slate-900">{f.nombre}</h2>
-            <button onClick={onClose} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="w-5 h-5" /></button>
+            <button onClick={cerrar} className="p-1 rounded-lg hover:bg-slate-100 text-[#5d6d86]"><X className="w-5 h-5" /></button>
           </div>
           <div className="p-6 space-y-4 text-sm text-slate-700">
             <div className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
-              <span className="flex items-center gap-2"><User className="w-4 h-4 text-slate-400" />
+              <span className="flex items-center gap-2"><User className="w-4 h-4 text-[#5d6d86]" />
                 {empresa.responsable ? <>La lleva <strong>{nombreResp(empresa.responsable) || 'otra persona'}</strong></> : 'Sin asignar'}
-                <span className="text-slate-400">· {empresa.centro ? (centros.find((c) => c.id === empresa.centro)?.id || empresa.centro) : 'Bote común'}</span></span>
+                <span className="text-[#5d6d86]">· {empresa.centro ? (centros.find((c) => c.id === empresa.centro)?.id || empresa.centro) : 'Bote común'}</span></span>
               <Badge estadoId={f.estado} />
             </div>
             {empresa.historica && (
@@ -1309,8 +1382,8 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
               </p>
             )}
             <div className="space-y-2">
-              {f.cif && <p><span className="text-slate-400">CIF:</span> {f.cif}</p>}
-              {f.sector && <p><span className="text-slate-400">Sector:</span> {f.sector}</p>}
+              {f.cif && <p><span className="text-[#5d6d86]">CIF:</span> {f.cif}</p>}
+              {f.sector && <p><span className="text-[#5d6d86]">Sector:</span> {f.sector}</p>}
               {dato(User, f.contacto)}
               {dato(Phone, f.telefono, f.telefono ? `tel:${String(f.telefono).replace(/\s/g, '')}` : null)}
               {dato(Mail, f.email)}
@@ -1326,13 +1399,13 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
   }
 
   return (
-    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
-      <div className="w-full max-w-lg bg-white rounded-2xl shadow-xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 sticky top-0 bg-white rounded-t-2xl">
+    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center sm:p-4 z-50" onClick={cerrar}>
+      <div className="w-full max-w-lg h-[100dvh] sm:h-auto sm:max-h-[90vh] flex flex-col bg-white sm:rounded-2xl shadow-xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-100 shrink-0">
           <h2 className="font-bold text-slate-900">{nueva ? 'Nueva empresa' : f.nombre}</h2>
-          <button onClick={onClose} className="p-1 rounded-lg hover:bg-slate-100 text-slate-400"><X className="w-5 h-5" /></button>
+          <button onClick={cerrar} className="p-1 rounded-lg hover:bg-slate-100 text-[#5d6d86]"><X className="w-5 h-5" /></button>
         </div>
-        <div className="p-6 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-5 sm:p-6 space-y-4">
           {practicas.length > 0 && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
               <p className="flex items-start gap-2">
@@ -1395,7 +1468,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
             <>
               {f.sector && (
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-sm text-slate-700">
-                  <p><span className="text-slate-400">Sector:</span> {f.sector}</p>
+                  <p><span className="text-[#5d6d86]">Sector:</span> {f.sector}</p>
                 </div>
               )}
               <div><Label>CIF</Label><Input value={f.cif || ''} onChange={(e) => set('cif', e.target.value.toUpperCase())} placeholder="B12345678" /></div>
@@ -1410,7 +1483,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
                   key={e.id}
                   onClick={() => set('estado', e.id)}
                   className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
-                    f.estado === e.id ? `${e.color} ring-2 ring-offset-1 ring-[#0e2d4d]` : 'bg-white text-slate-400 border-slate-200 hover:border-slate-300'
+                    f.estado === e.id ? `${e.color} ring-2 ring-offset-1 ring-[#0e2d4d]` : 'bg-white text-[#5d6d86] border-slate-200 hover:border-slate-300'
                   }`}
                 >
                   {e.label}
@@ -1459,7 +1532,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
               ))}
               {f.proximo_contacto && (
                 <button onClick={() => set('proximo_contacto', null)}
-                  className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-400 hover:bg-slate-50">Quitar</button>
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-[#5d6d86] hover:bg-slate-50">Quitar</button>
               )}
             </div>
             {porQueNoLaborable(f.proximo_contacto) && (
@@ -1512,7 +1585,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
               <div className="mb-3">
                 {estadoCambiado && (
                   <p className="text-xs text-slate-600 mb-1.5">
-                    {estadoDe(empresa.estado).label} → <strong>{estadoDe(f.estado).label}</strong>: cuenta qué ha pasado {notaObligatoria ? <span className="text-rose-600">(obligatorio)</span> : <span className="text-slate-400">(opcional)</span>}
+                    {estadoDe(empresa.estado).label} → <strong>{estadoDe(f.estado).label}</strong>: cuenta qué ha pasado {notaObligatoria ? <span className="text-rose-600">(obligatorio)</span> : <span className="text-[#5d6d86]">(opcional)</span>}
                   </p>
                 )}
                 <textarea
@@ -1526,13 +1599,13 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
                     notaObligatoria && !nuevaNota.trim() ? 'border-rose-300' : 'border-slate-300'
                   }`}
                 />
-                <p className="text-[11px] text-slate-400 text-right">{nuevaNota.length}/500</p>
+                <p className="text-[11px] text-[#5d6d86] text-right">{nuevaNota.length}/500</p>
               </div>
             )}
             {nueva ? null : seguimientos === null ? (
-              <p className="text-xs text-slate-400">Cargando…</p>
+              <p className="text-xs text-[#5d6d86]">Cargando…</p>
             ) : seguimientos.length === 0 ? (
-              <p className="text-xs text-slate-400">Sin seguimientos todavía.</p>
+              <p className="text-xs text-[#5d6d86]">Sin seguimientos todavía.</p>
             ) : (
               <ol className="space-y-2 max-h-72 overflow-y-auto pr-1">
                 {seguimientos.map((h) => (h.accion === 'estado' || h.accion === 'nota') ? (
@@ -1547,7 +1620,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
                       ) : null}
                       {esTarde(h.creado)
                         ? <span className="inline-flex items-center gap-1 text-violet-700 font-semibold" title={TituloTarde}><Moon className="w-3 h-3" />{h.usuario_nombre} · {fecha(h.creado)}</span>
-                        : <span className="text-slate-400">{h.usuario_nombre} · {fecha(h.creado)}</span>}
+                        : <span className="text-[#5d6d86]">{h.usuario_nombre} · {fecha(h.creado)}</span>}
                     </div>
                     <TextoSeguimiento h={h} puede={isAdmin || h.usuario_id === me.id}
                       onGuardado={() => setRecargaHist((r) => r + 1)} />
@@ -1559,7 +1632,7 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
                     </span>
                     <span className="flex-1 min-w-0">
                       <span className="text-slate-600 break-words">{detalleLegible(h)}</span>
-                      <span className="block text-slate-400">{h.usuario_nombre} · {fecha(h.creado)}</span>
+                      <span className="block text-[#5d6d86]">{h.usuario_nombre} · {fecha(h.creado)}</span>
                     </span>
                   </li>
                 ))}
@@ -1567,14 +1640,36 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
             )}
           </div>
           {f.actualizado && !nueva && (
-            <p className="text-xs text-slate-400">Última actualización: {fecha(f.actualizado)}{f.actualizado_por ? ` · ${f.actualizado_por}` : ''}</p>
+            <p className="text-xs text-[#5d6d86]">Última actualización: {fecha(f.actualizado)}{f.actualizado_por ? ` · ${f.actualizado_por}` : ''}</p>
           )}
+          {isAdmin && !nueva && (
+            <button onClick={eliminar} className="sm:hidden inline-flex items-center gap-1.5 text-xs font-medium text-rose-600"><Trash2 className="w-3.5 h-3.5" />Eliminar esta empresa</button>
+          )}
+        </div>
+        <div className="shrink-0 border-t border-slate-200 bg-white px-4 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-3">
           {err && <p className="text-sm text-rose-600">{err}</p>}
-          <div className="flex items-center justify-between pt-2">
-            {isAdmin && !nueva ? (
-              <Btn variant="danger" onClick={eliminar}><Trash2 className="w-4 h-4" />Eliminar</Btn>
-            ) : <span />}
-            <Btn onClick={() => guardar()} disabled={busy || !!cifDup}><Save className="w-4 h-4" />{busy ? 'Guardando…' : 'Guardar'}</Btn>
+          {correoPendiente ? (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+              <p><strong>¿Has enviado ya el correo?</strong> {correo === 'plantilla' ? 'La plantilla está copiada: pégala en Gmail con Ctrl+V.' : correo === 'plantilla_error' ? 'No se ha podido copiar la plantilla; escríbelo a mano.' : 'Se ha abierto Gmail en otra pestaña.'}</p>
+              <div className="flex flex-wrap gap-2 mt-2">
+                <button onClick={confirmarCorreo} disabled={busy || !!cifDup} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0e2d4d] text-white text-xs font-semibold disabled:opacity-50"><Check className="w-3.5 h-3.5" />Sí, enviado</button>
+                <button onClick={() => setCorreo('')} className="px-3 py-1.5 rounded-full border border-amber-400 bg-white text-xs font-medium">No lo he enviado</button>
+              </div>
+            </div>
+          ) : correo && (
+            <p className="text-xs text-slate-600">Gmail abierto{correo === 'plantilla' ? ' y plantilla copiada (pégala con Ctrl+V)' : ''}. El estado no cambia: cuando lo envíes, apúntalo en «Seguimiento».</p>
+          )}
+          <div className="flex items-center gap-2">
+            {isAdmin && !nueva && <Btn variant="danger" onClick={eliminar} className="max-sm:hidden"><Trash2 className="w-4 h-4" />Eliminar</Btn>}
+            {!nueva && f.telefono && (
+              <a href={`tel:${String(f.telefono).replace(/\s/g, '')}`} className="sm:hidden flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-full border border-slate-300 text-sm font-semibold text-slate-700"><Phone className="w-4 h-4" />Llamar</a>
+            )}
+            {!nueva && !abrirNota && !estadoCambiado && SIN_MOVER.estados.includes(empresa.estado) && (
+              <button onClick={seguimientoHecho} disabled={busy || !!cifDup || !hist || hechoHoy}
+                className="sm:hidden flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-2.5 rounded-full border border-emerald-300 bg-emerald-50 text-xs leading-tight font-semibold text-emerald-800 disabled:opacity-50"><Check className="w-4 h-4 shrink-0" />{hechoHoy ? 'Hecho hoy' : 'Seguimiento hecho'}</button>
+            )}
+            <span className="hidden sm:block flex-1" />
+            <Btn onClick={() => guardar()} disabled={busy || !!cifDup} className="flex-1 sm:flex-none"><Save className="w-4 h-4" />{busy ? 'Guardando…' : 'Guardar'}</Btn>
           </div>
         </div>
       </div>
@@ -1585,10 +1680,10 @@ function EmpresaModal({ empresa, users, asignables = users, centros = [], isAdmi
 // ---------- Empresas por persona: total y en qué punto están ----------
 // Apartados de esta tabla (aquí «Para más adelante» va aparte, no dentro de cerradas)
 const REPARTO_EMPRESAS = [
-  { id: 'sin', label: 'Sin contactar', estados: ['sin_contactar'], barra: 'bg-slate-300', hex: '#cbd5e1', texto: 'text-slate-600' },
-  { id: 'activo', label: 'Seguimiento activo', estados: ['no_contesta', 'sin_telefono', 'mail_enviado', 'segundo_plazo', 'interesados'], barra: 'bg-blue-600', hex: '#2563eb', texto: 'text-blue-700' },
-  { id: 'adelante', label: 'Para más adelante', estados: ['mas_adelante'], barra: 'bg-amber-400', hex: '#fbbf24', texto: 'text-amber-700' },
-  { id: 'cerradas', label: 'Cerradas / ya no existen', estados: ['beca', 'rechazada', 'no_existe', 'otra_provincia'], barra: 'bg-slate-500', hex: '#64748b', texto: 'text-slate-700',
+  { id: 'sin', corto: 'Sin', label: 'Sin contactar', estados: ['sin_contactar'], barra: 'bg-slate-300', hex: '#cbd5e1', texto: 'text-slate-600' },
+  { id: 'activo', corto: 'Act.', label: 'Seguimiento activo', estados: ['no_contesta', 'sin_telefono', 'mail_enviado', 'segundo_plazo', 'interesados'], barra: 'bg-blue-600', hex: '#2563eb', texto: 'text-blue-700' },
+  { id: 'adelante', corto: 'Adel.', label: 'Para más adelante', estados: ['mas_adelante'], barra: 'bg-amber-400', hex: '#fbbf24', texto: 'text-amber-700' },
+  { id: 'cerradas', corto: 'Cerr.', label: 'Cerradas / ya no existen', estados: ['beca', 'rechazada', 'no_existe', 'otra_provincia'], barra: 'bg-slate-500', hex: '#64748b', texto: 'text-slate-700',
     ayuda: 'Beca conseguida, No quieren, Otra comunidad y Ya no existe' },
 ]
 const apartadoDe = (estado) => REPARTO_EMPRESAS.find((a) => a.estados.includes(estado))?.id || 'activo'
@@ -1697,7 +1792,7 @@ function GraficaEmpresas({ users, companies }) {
   }
 
   const Cab = ({ col, children, title }) => (
-    <th className="font-medium pb-2 px-2 text-right whitespace-nowrap" title={title}>
+    <th className="font-medium pb-2 px-1 sm:px-2 text-right whitespace-nowrap" title={title}>
       <button onClick={() => ordenarPor(col)} className={`hover:text-slate-900 ${orden.col === col ? 'text-slate-900' : ''}`}>
         {children}{orden.col === col ? (orden.asc ? ' ↑' : ' ↓') : ''}
       </button>
@@ -1705,7 +1800,7 @@ function GraficaEmpresas({ users, companies }) {
   )
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-6">
+    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-4 sm:p-6">
       <div className="flex items-baseline justify-between mb-3 gap-3 flex-wrap">
         <h3 className="font-bold text-slate-900">Empresas por persona</h3>
         <div className="flex items-center gap-2">
@@ -1734,25 +1829,25 @@ function GraficaEmpresas({ users, companies }) {
                   Persona{orden.col === 'nombre' ? (orden.asc ? ' ↑' : ' ↓') : ''}
                 </button>
               </th>
-              <th className="pb-2 w-full min-w-[8rem]" />
+              <th className="hidden sm:table-cell pb-2 w-full min-w-[8rem]" />
               <Cab col="total">Total</Cab>
-              {REPARTO_EMPRESAS.map((a) => <Cab key={a.id} col={a.id} title={a.ayuda || a.label}>{a.label}</Cab>)}
+              {REPARTO_EMPRESAS.map((a) => <Cab key={a.id} col={a.id} title={a.ayuda || a.label}><span className="lg:hidden">{a.corto}</span><span className="hidden lg:inline">{a.label}</span></Cab>)}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {datos.map((d) => (
               <tr key={d.id}>
-                <td className={`py-2 pr-3 whitespace-nowrap ${d.id === 'na' ? 'text-slate-400 italic' : 'text-slate-700'}`}>{d.nombre}</td>
-                <td className="py-2 pr-3">
+                <td className={`py-2 pr-2 sm:pr-3 sm:whitespace-nowrap ${d.id === 'na' ? 'text-[#5d6d86] italic' : 'text-slate-700'}`}>{d.nombre}</td>
+                <td className="hidden sm:table-cell py-2 pr-3">
                   <div className="h-5 bg-slate-100 rounded-md overflow-hidden flex" style={{ width: `${(d.total / max) * 100}%`, minWidth: d.total ? 4 : 0 }}>
                     {REPARTO_EMPRESAS.map((a) => d[a.id] > 0 && (
                       <div key={a.id} className={a.barra} style={{ width: `${(d[a.id] / d.total) * 100}%` }} title={`${a.label}: ${d[a.id]}`} />
                     ))}
                   </div>
                 </td>
-                <td className="py-2 px-2 text-right font-bold text-slate-900 tabular-nums">{d.total}</td>
+                <td className="py-2 px-1 sm:px-2 text-right font-bold text-slate-900 tabular-nums">{d.total}</td>
                 {REPARTO_EMPRESAS.map((a) => (
-                  <td key={a.id} className={`py-2 px-2 text-right tabular-nums ${d[a.id] ? `${a.texto} font-semibold` : 'text-slate-300'}`}>{d[a.id]}</td>
+                  <td key={a.id} className={`py-2 px-1 sm:px-2 text-right tabular-nums ${d[a.id] ? `${a.texto} font-semibold` : 'text-slate-400'}`}>{d[a.id]}</td>
                 ))}
               </tr>
             ))}
@@ -1760,9 +1855,9 @@ function GraficaEmpresas({ users, companies }) {
           <tfoot>
             <tr className="border-t-2 border-slate-200 text-slate-900 font-bold">
               <td className="pt-2 pr-3">Total</td>
-              <td />
-              <td className="pt-2 px-2 text-right tabular-nums">{totales.total}</td>
-              {REPARTO_EMPRESAS.map((a) => <td key={a.id} className="pt-2 px-2 text-right tabular-nums">{totales[a.id]}</td>)}
+              <td className="hidden sm:table-cell" />
+              <td className="pt-2 px-1 sm:px-2 text-right tabular-nums">{totales.total}</td>
+              {REPARTO_EMPRESAS.map((a) => <td key={a.id} className="pt-2 px-1 sm:px-2 text-right tabular-nums">{totales[a.id]}</td>)}
             </tr>
           </tfoot>
         </table>
@@ -1848,7 +1943,7 @@ function calcularPuntos({ todo, companies, users, desde, hasta, baremo = PUNTOS_
     let dueno = c.responsable || null, nota = ''
     if (sig) {
       const nombre = sig.detalle.split(' → ')[0].trim().toLowerCase()
-      dueno = nombre === 'sin asignar' ? null : (idDeNombre.get(nombre) || null)
+      dueno = sig.de_id !== undefined ? sig.de_id : nombre === 'sin asignar' ? null : (idDeNombre.get(nombre) || null)
       nota = `la llevó hasta el ${fechaCorta(isoDia(new Date(sig.creado)))}`
     }
     sumarEmpresa(c, dueno, c.estado, ultimo.creado, nota)
@@ -1969,13 +2064,13 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
 
   useEffect(() => {
     setTodo(null); setErr('')
-    traerTodo(() => supabase
+    Promise.all([traerTodo(() => supabase
       .from('historial')
       .select('id, empresa_id, usuario_id, usuario_nombre, empresa_nombre, accion, detalle, estado_anterior, estado_nuevo, creado')
       .lte('creado', hasta + 'T23:59:59')
       .order('creado', { ascending: false })
-      .order('id', { ascending: false }))
-      .then(setTodo)
+      .order('id', { ascending: false })), traerIdsResponsable()])
+      .then(([hist, ids]) => setTodo(conIds(hist, ids)))
       .catch((e) => { setErr(e.message); setTodo([]) })
   }, [hasta, recarga])
 
@@ -2049,17 +2144,17 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
     <button
       key={label}
       onClick={() => { setDesde(d); setHasta(HOY()) }}
-      className={`px-2.5 py-1 rounded-lg border text-xs ${desde === d && hasta === HOY() ? 'border-blue-600 bg-blue-50 text-blue-700 font-medium' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}
+      className={`px-2.5 py-1 rounded-lg border text-xs ${desde === d && hasta === HOY() ? 'border-[#0e2d4d] bg-[#0e2d4d] text-white font-medium' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}
     >
       {label}
     </button>
   )
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-6">
+    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-4 sm:p-6">
       <div className="flex items-baseline justify-between mb-4 gap-3 flex-wrap">
         <h3 className="font-bold text-slate-900 flex items-center gap-1.5">
-          <Trophy className="w-4 h-4 text-slate-400" />Puntos del equipo
+          <Trophy className="w-4 h-4 text-[#5d6d86]" />Puntos del equipo
         </h3>
         <div className="flex items-center gap-2">
           <button
@@ -2084,41 +2179,41 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
       <div className="flex flex-wrap items-center gap-2 mb-5">
         <input type="date" value={desde} max={hasta} onChange={(e) => setDesde(e.target.value)}
           className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm bg-white" />
-        <span className="text-slate-400 text-sm">a</span>
+        <span className="text-[#5d6d86] text-sm">a</span>
         <input type="date" value={hasta} min={desde} onChange={(e) => setHasta(e.target.value)}
           className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-sm bg-white" />
         <span className="w-px h-5 bg-slate-200 mx-1" />
         {atajo('Curso', INICIO_CURSO())}
-        {atajo('30 días', sumarDias(-30))}
-        {atajo('7 días', sumarDias(-7))}
+        {atajo('30 días', sumarDias(-29))}
+        {atajo('7 días', sumarDias(-6))}
       </div>
 
       {err && <p className="text-sm text-rose-600 mb-3">{err}</p>}
       {info && <p className="text-sm text-emerald-700 mb-3">{info}</p>}
       {nEmpresasBorradas > 0 && !limpiando && (
         <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 mb-3 flex items-start gap-1.5">
-          <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-slate-400" />
+          <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[#5d6d86]" />
           No se cuentan {huerfanasVistas.length} movimientos de {nEmpresasBorradas} empresa{nEmpresasBorradas !== 1 ? 's' : ''} eliminada{nEmpresasBorradas !== 1 ? 's' : ''}.
           Siguen guardados en el historial; pulsa «Quitar empresas borradas» para borrarlos del todo.
         </p>
       )}
       {todo === null ? (
-        <p className="text-sm text-slate-400">Cargando…</p>
+        <p className="text-sm text-[#5d6d86]">Cargando…</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="w-full text-sm [&_th]:px-1 [&_td]:px-1 sm:[&_th]:px-1.5 sm:[&_td]:px-1.5 [&_th]:whitespace-nowrap">
             <thead>
-              <tr className="text-xs text-slate-400 uppercase tracking-wide text-right">
+              <tr className="text-xs text-[#5d6d86] uppercase tracking-wide text-right">
                 <th className="text-left font-medium pb-2">Persona</th>
                 <th className="font-medium pb-2" title="Empresas contactadas: no lo cogen, sin teléfono activo, mail enviado o muy interesados">Contact.</th>
                 <th className="font-medium pb-2" title="Empresas cerradas: más adelante, otra comunidad, ya no existe, no quieren o beca">Cerradas</th>
-                <th className="font-medium pb-2">Becas</th>
-                {conQuincena && <th className="font-medium pb-2" title="Quincenas de seguimiento cumplidas">Quinc.</th>}
-                {conSeg && <th className="font-medium pb-2" title="Seguimientos: contactos sin cambio de estado en las empresas que lleva (los apunte quien los apunte), como mucho 1 por empresa y semana. Cada 3 suman 1 punto">Seguim.</th>}
-                <th className="font-medium pb-2" title="Reuniones a las que ha ido">Reun.</th>
-                <th className="font-medium pb-2" title="Patrocinios firmados que ha conseguido">Patr.</th>
-                <th className="font-medium pb-2" title="Puntos de la rúbrica de Grupos de Trabajo">Grupos</th>
-                <th className="font-medium pb-2" title="Puntos añadidos o quitados a mano por un admin">A mano</th>
+                <th className="hidden sm:table-cell font-medium pb-2">Becas</th>
+                {conQuincena && <th className="hidden sm:table-cell font-medium pb-2" title="Quincenas de seguimiento cumplidas">Quinc.</th>}
+                {conSeg && <th className="hidden sm:table-cell font-medium pb-2" title="Seguimientos: contactos sin cambio de estado en las empresas que lleva (los apunte quien los apunte), como mucho 1 por empresa y semana. Cada 3 suman 1 punto">Seguim.</th>}
+                <th className="hidden sm:table-cell font-medium pb-2" title="Reuniones a las que ha ido">Reun.</th>
+                <th className="hidden sm:table-cell font-medium pb-2" title="Patrocinios firmados que ha conseguido">Patr.</th>
+                <th className="hidden sm:table-cell font-medium pb-2" title="Puntos de la rúbrica de Grupos de Trabajo">Grupos</th>
+                <th className="hidden sm:table-cell font-medium pb-2" title="Puntos añadidos o quitados a mano por un admin">A mano</th>
                 <th className="font-medium pb-2 pl-3">Puntos</th>
               </tr>
             </thead>
@@ -2130,25 +2225,25 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
                     className="border-t border-slate-100 text-right tabular-nums cursor-pointer hover:bg-slate-50"
                   >
                     <td className="text-left py-2 text-slate-700 flex items-center gap-1">
-                      <ChevronRight className={`w-3.5 h-3.5 text-slate-300 transition-transform ${abierto === d.id ? 'rotate-90' : ''}`} />
+                      <ChevronRight className={`w-3.5 h-3.5 text-slate-400 transition-transform ${abierto === d.id ? 'rotate-90' : ''}`} />
                       {d.nombre}
                     </td>
                     <td className="text-slate-500">{d.contactadas}</td>
                     <td className="text-slate-500">{d.cerradas}</td>
-                    <td className={d.becas ? 'text-emerald-700 font-semibold' : 'text-slate-300'}>{d.becas}</td>
-                    {conQuincena && <td className={d.quincenas ? 'text-indigo-700 font-semibold' : 'text-slate-300'}>{d.quincenas}</td>}
-                    {conSeg && <td className={d.seguimientos ? 'text-sky-700 font-semibold' : 'text-slate-300'}>{d.seguimientos}</td>}
-                    <td className={d.reuniones ? 'text-teal-700 font-semibold' : 'text-slate-300'}>{d.reuniones}</td>
-                    <td className={d.patrocinios ? 'text-amber-700 font-semibold' : 'text-slate-300'}>{d.patrocinios}</td>
-                    <td className={d.grupos ? 'text-violet-700 font-semibold' : 'text-slate-300'}>{d.grupos}</td>
-                    <td className={d.ajustes ? (d.ajustes < 0 ? 'text-rose-600 font-semibold' : 'text-rose-700 font-semibold') : 'text-slate-300'}>{d.ajustes > 0 ? `+${d.ajustes}` : d.ajustes}</td>
+                    <td className={`hidden sm:table-cell ${d.becas ? 'text-emerald-700 font-semibold' : 'text-slate-400'}`}>{d.becas}</td>
+                    {conQuincena && <td className={`hidden sm:table-cell ${d.quincenas ? 'text-indigo-700 font-semibold' : 'text-slate-400'}`}>{d.quincenas}</td>}
+                    {conSeg && <td className={`hidden sm:table-cell ${d.seguimientos ? 'text-sky-700 font-semibold' : 'text-slate-400'}`}>{d.seguimientos}</td>}
+                    <td className={`hidden sm:table-cell ${d.reuniones ? 'text-teal-700 font-semibold' : 'text-slate-400'}`}>{d.reuniones}</td>
+                    <td className={`hidden sm:table-cell ${d.patrocinios ? 'text-amber-700 font-semibold' : 'text-slate-400'}`}>{d.patrocinios}</td>
+                    <td className={`hidden sm:table-cell ${d.grupos ? 'text-violet-700 font-semibold' : 'text-slate-400'}`}>{d.grupos}</td>
+                    <td className={`hidden sm:table-cell ${d.ajustes ? (d.ajustes < 0 ? 'text-rose-600 font-semibold' : 'text-rose-700 font-semibold') : 'text-slate-400'}`}>{d.ajustes > 0 ? `+${d.ajustes}` : d.ajustes}</td>
                     <td className="font-bold text-slate-900 pl-3">{d.puntos}</td>
                   </tr>
                   {abierto === d.id && (
                     <tr>
                       <td colSpan={nCols} className="bg-slate-50 px-3 py-3">
                         {d.filas.length === 0 ? (
-                          <p className="text-xs text-slate-400">Sin puntos en este periodo.</p>
+                          <p className="text-xs text-[#5d6d86]">Sin puntos en este periodo.</p>
                         ) : (
                           <ol className="space-y-1.5 max-h-72 overflow-y-auto">
                             {d.filas.map((h) => (
@@ -2169,8 +2264,8 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
                                 <span className="flex-1 min-w-0 text-slate-600 truncate">
                                   <strong className="text-slate-800">{h.empresa_nombre}</strong>{h.detalle ? ` · ${h.detalle}` : ''}
                                 </span>
-                                <span className="shrink-0 text-slate-400">{h.creado ? fecha(h.creado) : 'sin fecha'}</span>
-                                <span className={`shrink-0 w-8 text-right tabular-nums ${h.puntos ? (h.puntos < 0 ? 'text-rose-600 font-semibold' : 'text-slate-700 font-semibold') : 'text-slate-300'}`}>
+                                <span className="shrink-0 text-[#5d6d86]">{h.creado ? fecha(h.creado) : 'sin fecha'}</span>
+                                <span className={`shrink-0 w-8 text-right tabular-nums ${h.puntos ? (h.puntos < 0 ? 'text-rose-600 font-semibold' : 'text-slate-700 font-semibold') : 'text-slate-400'}`}>
                                   {h.puntos < 0 ? h.puntos : `+${h.puntos}`}
                                 </span>
                               </li>
@@ -2187,7 +2282,7 @@ function Actividad({ users, companies, baremo = PUNTOS_DEFECTO, centro }) {
         </div>
       )}
 
-      <p className="text-xs text-slate-400 mt-4 leading-relaxed">
+      <p className="text-xs text-[#5d6d86] mt-4 leading-relaxed">
         Baremo de este centro (cada empresa una sola vez, según su estado actual, para quien la llevaba cuando se hizo el último cambio de estado): {textoBaremo(baremo)}.
         {' '}Si se reasigna, el anterior conserva los puntos hasta que el nuevo responsable le cambie el estado. Cada beca cuenta cuando un admin la registra.
         {baremo.historicasSinPuntos && <> Las becas de empresas que ya eran históricas no puntúan.</>}
@@ -2287,8 +2382,8 @@ function AjustesPuntos({ users, centro, ajustes, onCambio }) {
               <span className={`w-10 text-right font-semibold tabular-nums ${a.puntos < 0 ? 'text-rose-600' : 'text-slate-800'}`}>{a.puntos > 0 ? `+${a.puntos}` : a.puntos}</span>
               <span className="w-32 truncate text-slate-700">{nombre(a.usuario_id)}</span>
               <span className="flex-1 min-w-0 truncate text-slate-600">{a.motivo}</span>
-              <span className="shrink-0 text-slate-400">{fechaCorta(a.fecha)}{a.creado_por_nombre ? ` · ${a.creado_por_nombre}` : ''}</span>
-              <button onClick={() => borrar(a)} disabled={busy} title="Quitar este ajuste" className="shrink-0 p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50">
+              <span className="shrink-0 text-[#5d6d86]">{fechaCorta(a.fecha)}{a.creado_por_nombre ? ` · ${a.creado_por_nombre}` : ''}</span>
+              <button onClick={() => borrar(a)} disabled={busy} title="Quitar este ajuste" className="shrink-0 p-1 rounded text-[#5d6d86] hover:text-rose-600 hover:bg-rose-50">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             </li>
@@ -2310,7 +2405,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
   const [datos, setDatos] = useState(null)
   const [err, setErr] = useState('')
   const hasta = HOY()
-  const desde = periodo === 'mes' ? INICIO_MES() : periodo === '7' ? sumarDias(-7) : INICIO_CURSO()
+  const desde = periodo === 'mes' ? INICIO_MES() : periodo === '7' ? sumarDias(-6) : INICIO_CURSO()
 
   const [asistencias, setAsistencias] = useState([])
   useEffect(() => { traerAsistencias(centro).then(setAsistencias) }, [centro])
@@ -2349,7 +2444,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
   const medalla = ['bg-amber-400 text-amber-950', 'bg-slate-300 text-slate-800', 'bg-orange-300 text-orange-950']
 
   return (
-    <div className="max-w-2xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <h2 className="text-lg font-bold flex items-center gap-2"><Trophy className="w-5 h-5 text-amber-300" />Ranking {centroNombre ? `· ${centroNombre}` : 'del equipo'}</h2>
@@ -2373,7 +2468,7 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
       {err && <p className="text-sm text-rose-600">{err}</p>}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden divide-y divide-slate-100">
         {datos === null ? (
-          <p className="p-6 text-sm text-slate-400">Cargando…</p>
+          <p className="p-6 text-sm text-[#5d6d86]">Cargando…</p>
         ) : lista.map((d, i) => {
           const p = puesto(i)
           const mio = d.id === me.id
@@ -2418,7 +2513,7 @@ function PestanaRanking(props) {
   return (
     <div className="space-y-4">
       {conClub && (
-        <div className="max-w-2xl mx-auto flex justify-center">
+        <div className="max-w-5xl mx-auto flex justify-center">
           <div className="inline-flex gap-1 bg-white border border-slate-200 rounded-full p-1 shadow-sm">
             {[['club', 'Ranking oficial del club'], ['crm', 'Cálculo del CRM']].map(([id, label]) => (
               <button key={id} onClick={() => setVista(id)}
@@ -2430,7 +2525,7 @@ function PestanaRanking(props) {
         </div>
       )}
       {conClub && vista === 'crm' && (
-        <p className="max-w-2xl mx-auto text-xs text-slate-500 px-1">Cálculo automático del CRM, orientativo. El ranking oficial es el del club.</p>
+        <p className="max-w-5xl mx-auto text-xs text-slate-500 px-1">Cálculo automático del CRM, orientativo. El ranking oficial es el del club.</p>
       )}
       {conClub && vista === 'club' ? <RankingClub {...props} /> : <Ranking {...props} />}
     </div>
@@ -2518,7 +2613,7 @@ function RankingClub({ users, me, centroNombre, centro }) {
   const tarjeta = 'bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden'
 
   return (
-    <div className="max-w-2xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <h2 className="text-lg font-bold flex items-center gap-2"><Trophy className="w-5 h-5 text-amber-300" />Ranking total del club{centroNombre ? ` · ${centroNombre}` : ''}</h2>
@@ -2559,7 +2654,7 @@ function RankingClub({ users, me, centroNombre, centro }) {
                   </select>
                   <input type="number" step="1" inputMode="numeric" value={d.puntos} onChange={(e) => setFila(k, 'puntos', e.target.value)}
                     className={`${campo} w-24 text-right`} title="Puntos totales" />
-                  <button onClick={() => quitar(k)} title="Quitar del ranking" className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50">
+                  <button onClick={() => quitar(k)} title="Quitar del ranking" className="p-1.5 rounded text-[#5d6d86] hover:text-rose-600 hover:bg-rose-50">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </li>
@@ -2591,9 +2686,9 @@ function RankingClub({ users, me, centroNombre, centro }) {
       ) : (
         <div className={`${tarjeta} divide-y divide-slate-100`}>
           {filas === null ? (
-            <p className="p-6 text-sm text-slate-400">Cargando…</p>
+            <p className="p-6 text-sm text-[#5d6d86]">Cargando…</p>
           ) : lista.length === 0 ? (
-            <p className="p-6 text-sm text-slate-400">{puedeEditar ? 'Aún no hay puntos. Pulsa «Editar puntos» para ponerlos.' : 'Los admins todavía no han subido el ranking del club.'}</p>
+            <p className="p-6 text-sm text-[#5d6d86]">{puedeEditar ? 'Aún no hay puntos. Pulsa «Editar puntos» para ponerlos.' : 'Los admins todavía no han subido el ranking del club.'}</p>
           ) : lista.map((d, i) => {
             const p = puesto(i)
             const mio = d.usuario_id === me.id
@@ -2683,7 +2778,7 @@ function Reuniones({ me, users, centro, puedeGestionar, baremo = PUNTOS_DEFECTO 
   }
 
   return (
-    <div className="max-w-2xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
         <h2 className="text-lg font-bold flex items-center gap-2"><CalendarCheck className="w-5 h-5 text-teal-300" />Reuniones · {centro}</h2>
         <p className="mt-1 text-sm text-white/75">
@@ -2717,8 +2812,8 @@ function Reuniones({ me, users, centro, puedeGestionar, baremo = PUNTOS_DEFECTO 
       )}
 
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] divide-y divide-slate-100">
-        {lista === null ? <p className="p-6 text-sm text-slate-400">Cargando…</p>
-          : lista.length === 0 ? <p className="p-6 text-sm text-slate-400">Todavía no hay reuniones.</p>
+        {lista === null ? <p className="p-6 text-sm text-[#5d6d86]">Cargando…</p>
+          : lista.length === 0 ? <p className="p-6 text-sm text-[#5d6d86]">Todavía no hay reuniones.</p>
           : lista.map((r) => {
             const gente = de(r.id)
             const yoFui = fui(r.id)
@@ -2729,7 +2824,7 @@ function Reuniones({ me, users, centro, puedeGestionar, baremo = PUNTOS_DEFECTO 
                 <div className="flex items-center gap-3 flex-wrap">
                   <button onClick={() => setAbierta(abiertaR ? '' : r.id)} className="flex-1 min-w-0 text-left">
                     <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
-                      <ChevronRight className={`w-3.5 h-3.5 text-slate-300 transition-transform ${abiertaR ? 'rotate-90' : ''}`} />
+                      <ChevronRight className={`w-3.5 h-3.5 text-slate-400 transition-transform ${abiertaR ? 'rotate-90' : ''}`} />
                       {r.titulo}
                       <span className={`shrink-0 whitespace-nowrap text-xs font-medium px-1.5 py-0.5 rounded border ${r.abierta ? 'bg-teal-50 text-teal-700 border-teal-200' : 'bg-slate-100 text-slate-500 border-slate-200'}`}>
                         {r.abierta ? 'Lista abierta' : 'Cerrada'}
@@ -2746,20 +2841,20 @@ function Reuniones({ me, users, centro, puedeGestionar, baremo = PUNTOS_DEFECTO 
                   {yoFui && (
                     <span className="inline-flex items-center gap-1 text-sm text-teal-700 font-medium">
                       <Check className="w-4 h-4" />Has ido
-                      {r.abierta && <button onClick={() => hacer(() => quitarAsistencia(r.id, me.id))} disabled={busy} className="ml-1 text-xs text-slate-400 hover:text-rose-600 underline">quitar</button>}
+                      {r.abierta && <button onClick={() => hacer(() => quitarAsistencia(r.id, me.id))} disabled={busy} className="ml-1 text-xs text-[#5d6d86] hover:text-rose-600 underline">quitar</button>}
                     </span>
                   )}
                 </div>
 
                 {abiertaR && (
                   <div className="mt-3 ml-5 space-y-2">
-                    {gente.length === 0 ? <p className="text-xs text-slate-400">Nadie apuntado todavía.</p> : (
+                    {gente.length === 0 ? <p className="text-xs text-[#5d6d86]">Nadie apuntado todavía.</p> : (
                       <ul className="flex flex-wrap gap-1.5">
                         {gente.map((a) => (
                           <li key={a.usuario_id} className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100 text-xs text-slate-700">
                             {nombre(a.usuario_id)}
                             {puedeGestionar && (
-                              <button onClick={() => hacer(() => quitarAsistencia(r.id, a.usuario_id))} disabled={busy} title="Quitar de la lista" className="text-slate-400 hover:text-rose-600">
+                              <button onClick={() => hacer(() => quitarAsistencia(r.id, a.usuario_id))} disabled={busy} title="Quitar de la lista" className="text-[#5d6d86] hover:text-rose-600">
                                 <X className="w-3 h-3" />
                               </button>
                             )}
@@ -2781,7 +2876,7 @@ function Reuniones({ me, users, centro, puedeGestionar, baremo = PUNTOS_DEFECTO 
                           {r.abierta ? <><Lock className="w-3.5 h-3.5" />Cerrar lista</> : <><LockOpen className="w-3.5 h-3.5" />Reabrir lista</>}
                         </button>
                         <button onClick={() => confirm(`¿Borrar «${r.titulo}»? Se quitan también sus asistencias y sus puntos.`) && hacer(() => supabase.from('reuniones').delete().eq('id', r.id))} disabled={busy}
-                          title="Borrar reunión" className="p-1.5 rounded-lg border border-slate-300 text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40">
+                          title="Borrar reunión" className="p-1.5 rounded-lg border border-slate-300 text-[#5d6d86] hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
@@ -2977,6 +3072,8 @@ function EventoModal({ evento, fechaInicial, me, centro, companies, onSaved, onC
   })
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [inicial] = useState(() => JSON.stringify([f, empresa?.id]))
+  const cerrar = useVentana(onClose, JSON.stringify([f, empresa?.id]) !== inicial)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const cambiarCategoria = (e) => { const c = categoriaEv(e.target.value); setF({ ...f, categoria: c.id, avisar_dias: c.avisar }) }
   const elegirEmpresa = (e) => {
@@ -3015,13 +3112,13 @@ function EventoModal({ evento, fechaInicial, me, centro, companies, onSaved, onC
 
   const sel = 'w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white'
   return (
-    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={cerrar}>
       <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-bold text-slate-900 flex items-center gap-2">
-            <CalendarDays className="w-4 h-4 text-slate-400" />{evento ? 'Editar evento' : 'Nuevo evento'}
+            <CalendarDays className="w-4 h-4 text-[#5d6d86]" />{evento ? 'Editar evento' : 'Nuevo evento'}
           </h2>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
+          <button onClick={cerrar} className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100"><X className="w-4 h-4" /></button>
         </div>
         <div className="grid sm:grid-cols-2 gap-3">
           <div className="sm:col-span-2">
@@ -3078,7 +3175,7 @@ function EventoModal({ evento, fechaInicial, me, centro, companies, onSaved, onC
         {err && <p className="text-sm text-rose-600">{err}</p>}
         <div className="flex gap-2 justify-end">
           {evento && <Btn variant="danger" onClick={borrar} disabled={busy} className="mr-auto"><Trash2 className="w-4 h-4" /></Btn>}
-          <Btn variant="ghost" onClick={onClose}>Cancelar</Btn>
+          <Btn variant="ghost" onClick={cerrar}>Cancelar</Btn>
           <Btn onClick={guardar} disabled={busy}><Save className="w-4 h-4" />{busy ? 'Guardando…' : 'Guardar'}</Btn>
         </div>
       </div>
@@ -3136,7 +3233,7 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
       <div key={ev.id} className={`px-4 sm:px-5 py-3.5 ${pasado ? 'opacity-60' : ''}`}>
         <button onClick={() => setAbierto(abiertoEv ? '' : ev.id)} className="w-full text-left flex items-start gap-3">
           <div className="w-11 shrink-0 text-center rounded-lg border border-slate-200 py-1">
-            <p className="text-[10px] uppercase text-slate-400 font-semibold leading-none">{mesCorto(ev.fecha)}</p>
+            <p className="text-[10px] uppercase text-[#5d6d86] font-semibold leading-none">{mesCorto(ev.fecha)}</p>
             <p className="text-lg font-bold text-slate-900 leading-tight">{Number(ev.fecha.slice(8))}</p>
           </div>
           <div className="flex-1 min-w-0">
@@ -3145,10 +3242,10 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
               <span className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${cat.chip}`}>{cat.label}</span>
               <span>{rangoEv(ev)}</span>
               {ev.lugar && <span className="inline-flex items-center gap-0.5"><MapPin className="w-3 h-3" />{ev.lugar}</span>}
-              <span className="text-slate-400">· {etiquetaVis(ev, me)}</span>
+              <span className="text-[#5d6d86]">· {etiquetaVis(ev, me)}</span>
             </p>
           </div>
-          <span className={`shrink-0 text-xs whitespace-nowrap ${cuando === 'hoy' || cuando === 'en curso' ? 'text-rose-600 font-semibold' : pronto ? 'text-indigo-600 font-semibold' : 'text-slate-400'}`}>
+          <span className={`shrink-0 text-xs whitespace-nowrap ${cuando === 'hoy' || cuando === 'en curso' ? 'text-rose-600 font-semibold' : pronto ? 'text-indigo-600 font-semibold' : 'text-[#5d6d86]'}`}>
             {cap(cuando)}
           </span>
         </button>
@@ -3157,10 +3254,10 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
             {ev.descripcion && <p className="text-sm text-slate-600 whitespace-pre-line">{ev.descripcion}</p>}
             {ev.empresa_id && (emp ? (
               <button onClick={() => onAbrirEmpresa(emp)} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 text-xs text-slate-700 hover:bg-slate-50">
-                <Building2 className="w-3.5 h-3.5 text-slate-400" />{emp.nombre}<ChevronRight className="w-3 h-3 text-slate-300" />
+                <Building2 className="w-3.5 h-3.5 text-[#5d6d86]" />{emp.nombre}<ChevronRight className="w-3 h-3 text-slate-400" />
               </button>
-            ) : <p className="text-xs text-slate-400">Vinculado a una empresa que no puedes ver.</p>)}
-            <p className="text-xs text-slate-400">
+            ) : <p className="text-xs text-[#5d6d86]">Vinculado a una empresa que no puedes ver.</p>)}
+            <p className="text-xs text-[#5d6d86]">
               Aviso: {textoAvisar(ev.avisar_dias).toLowerCase()}
               {ev.visibilidad === 'oficial' ? ' · Calendario de IAESTE España' : autor ? ` · Añadido por ${autor}` : ''}
             </p>
@@ -3185,7 +3282,7 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
   const pastilla = (activo) => `shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-xs border transition-colors ${
     activo ? 'bg-[#0e2d4d] text-white border-[#0e2d4d] font-bold' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 font-medium'}`
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)] flex flex-wrap items-start gap-3">
         <div className="flex-1 min-w-[14rem]">
           <h2 className="text-lg font-bold flex items-center gap-2"><CalendarDays className="w-5 h-5 text-teal-300" />Calendario · {centro}</h2>
@@ -3221,7 +3318,7 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
         </div>
         <div className="grid grid-cols-7 border-t border-slate-100">
           {DIAS_SEMANA.map((d) => (
-            <div key={d} className="py-1.5 text-center text-[11px] font-semibold text-slate-400 border-b border-slate-100">{d}</div>
+            <div key={d} className="py-1.5 text-center text-[11px] font-semibold text-[#5d6d86] border-b border-slate-100">{d}</div>
           ))}
           {celdas.map((iso, i) => {
             const borde = `${i % 7 !== 6 ? 'border-r' : ''} border-b border-slate-100`
@@ -3236,7 +3333,7 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
                   {Number(iso.slice(8))}
                 </span>
                 <span className="sm:hidden flex flex-wrap gap-0.5 px-0.5">
-                  {evs.slice(0, 4).map((ev) => <span key={ev.id} className={`w-1.5 h-1.5 rounded-full ${categoriaEv(ev.categoria).dot}`} />)}
+                  {evs.slice(0, 4).map((ev) => <span key={ev.id} className={`w-2 h-2 rounded-full ${categoriaEv(ev.categoria).dot}`} />)}
                 </span>
                 <span className="hidden sm:flex flex-col gap-0.5 w-full min-w-0">
                   {evs.slice(0, 3).map((ev) => (
@@ -3244,12 +3341,13 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
                       {ev.hora ? `${horaCorta(ev.hora)} ` : ''}{ev.titulo}
                     </span>
                   ))}
-                  {evs.length > 3 && <span className="text-[10px] text-slate-400 px-1">+{evs.length - 3} más</span>}
+                  {evs.length > 3 && <span className="text-[10px] text-[#5d6d86] px-1">+{evs.length - 3} más</span>}
                 </span>
               </button>
             )
           })}
         </div>
+        <p className="sm:hidden px-4 pt-2.5 text-xs text-slate-600">Toca un día para ver qué hay.</p>
         <div className="flex flex-wrap gap-x-3 gap-y-1 px-4 py-2.5 text-[11px] text-slate-500">
           {CATEGORIAS_EV.filter((c) => c.id !== 'otro').map((c) => (
             <span key={c.id} className="inline-flex items-center gap-1"><span className={`w-2 h-2 rounded-full ${c.dot}`} />{c.label}</span>
@@ -3265,13 +3363,13 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
               <button onClick={() => setEditando({ fecha: dia })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-slate-300 text-xs text-slate-600 hover:bg-slate-50">
                 <Plus className="w-3.5 h-3.5" />Añadir este día
               </button>
-              <button onClick={() => setDia('')} title="Volver a próximos" className="p-1 rounded-full text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
+              <button onClick={() => setDia('')} title="Volver a próximos" className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100"><X className="w-4 h-4" /></button>
             </>
           )}
         </div>
         <div className="divide-y divide-slate-100">
-          {eventos === null ? <p className="p-6 text-sm text-slate-400">Cargando…</p>
-            : lista.length === 0 ? <p className="p-6 text-sm text-slate-400">{dia ? 'Nada este día.' : 'No hay eventos próximos.'}</p>
+          {eventos === null ? <p className="p-6 text-sm text-[#5d6d86]">Cargando…</p>
+            : lista.length === 0 ? <p className="p-6 text-sm text-[#5d6d86]">{dia ? 'Nada este día.' : 'No hay eventos próximos.'}</p>
             : lista.map(fila)}
         </div>
         {!dia && proximos.length > 10 && (
@@ -3390,10 +3488,10 @@ function ContactoPracticas({ emp, resumen, nombre, onAbrirEmpresa }) {
       </div>
       {hist && (
         <ol className="space-y-2 border-l-2 border-slate-200 pl-3 pt-1 max-h-64 overflow-y-auto">
-          {entradas.length === 0 && <li className="text-xs text-slate-400">No hay notas ni cambios de estado.</li>}
+          {entradas.length === 0 && <li className="text-xs text-[#5d6d86]">No hay notas ni cambios de estado.</li>}
           {entradas.map((e, i) => (
             <li key={i} className={`text-sm ${esTarde(e.creado) ? 'rounded-lg bg-violet-50 border border-violet-200 px-2 py-1' : ''}`}>
-              <p className={`text-xs flex flex-wrap items-center gap-1.5 ${esTarde(e.creado) ? 'text-violet-700 font-semibold' : 'text-slate-400'}`} title={esTarde(e.creado) ? TituloTarde : undefined}>
+              <p className={`text-xs flex flex-wrap items-center gap-1.5 ${esTarde(e.creado) ? 'text-violet-700 font-semibold' : 'text-[#5d6d86]'}`} title={esTarde(e.creado) ? TituloTarde : undefined}>
                 {esTarde(e.creado) && <Moon className="w-3 h-3" />}{fecha(e.creado)} · {e.usuario_nombre || 'Alguien'}{e.a && <Badge estadoId={e.a} />}
               </p>
               {e.nota && <p className="text-slate-700 whitespace-pre-line">{e.nota}</p>}
@@ -3408,6 +3506,7 @@ function ContactoPracticas({ emp, resumen, nombre, onAbrirEmpresa }) {
 // Importar a Patrocinios, de golpe, empresas que ya están en Empresas (enlazadas a su ficha)
 const RELACION_PAT = ['interesados', 'beca', 'mas_adelante', 'segundo_plazo']
 function ImportarPatrocinios({ centro, me, users, companies, yaEstan, contactos, falta, onHecho, onClose }) {
+  const cerrar = useVentana(onClose)
   const [filtro, setFiltro] = useState('relacion') // relacion | contactadas | todas
   const [estado, setEstado] = useState('')
   const [busca, setBusca] = useState('')
@@ -3473,18 +3572,18 @@ function ImportarPatrocinios({ centro, me, users, companies, yaEstan, contactos,
   const pastilla = (activo) => `shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-xs border transition-colors ${
     activo ? 'bg-[#0e2d4d] text-white border-[#0e2d4d] font-bold' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 font-medium'}`
   return (
-    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-2 sm:p-4 z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-2 sm:p-4 z-50" onClick={cerrar}>
       <div className="w-full max-w-2xl h-[92vh] sm:h-[88vh] flex flex-col bg-white rounded-2xl shadow-xl overflow-hidden" onClick={(e) => e.stopPropagation()}>
         <div className="px-5 pt-5 pb-3 space-y-3 border-b border-slate-100">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <h2 className="font-bold text-slate-900 flex items-center gap-2"><Building2 className="w-4 h-4 text-slate-400" />Importar desde Empresas</h2>
+              <h2 className="font-bold text-slate-900 flex items-center gap-2"><Building2 className="w-4 h-4 text-[#5d6d86]" />Importar desde Empresas</h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Marca las que quieras llevar a Patrocinios. Entran «Por contactar», con sus datos de contacto y enlazadas a su ficha,
                 así siempre se ve el contacto que tuvimos al buscar prácticas.
               </p>
             </div>
-            <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100 shrink-0"><X className="w-4 h-4" /></button>
+            <button onClick={cerrar} className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100 shrink-0"><X className="w-4 h-4" /></button>
           </div>
           <div className="flex gap-1.5 overflow-x-auto pb-0.5">
             {FILTROS.map(([id, label, fn, title]) => (
@@ -3494,8 +3593,8 @@ function ImportarPatrocinios({ centro, me, users, companies, yaEstan, contactos,
             ))}
           </div>
           <div className="flex flex-wrap gap-2">
-            <div className="relative flex-1 min-w-[10rem]">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="relative flex-1 max-sm:basis-full min-w-[10rem]">
+              <Search className="w-4 h-4 text-[#5d6d86] absolute left-3 top-1/2 -translate-y-1/2" />
               <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar empresa, sector…"
                 className="w-full pl-9 pr-3 py-1.5 rounded-full border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30" />
             </div>
@@ -3508,7 +3607,7 @@ function ImportarPatrocinios({ centro, me, users, companies, yaEstan, contactos,
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-          {lista.length === 0 ? <p className="p-6 text-sm text-slate-400">Ninguna empresa con estos filtros.</p> : lista.map((c) => {
+          {lista.length === 0 ? <p className="p-6 text-sm text-[#5d6d86]">Ninguna empresa con estos filtros.</p> : lista.map((c) => {
             const yaEsta = ya(c)
             const r = info(c)
             return (
@@ -3524,9 +3623,9 @@ function ImportarPatrocinios({ centro, me, users, companies, yaEstan, contactos,
                   <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1">
                     <Badge estadoId={c.estado} />
                     <span>{textoContacto(r)}</span>
-                    <span className="text-slate-400">· {c.responsable ? nombre(c.responsable) : 'sin asignar'}</span>
+                    <span className="text-[#5d6d86]">· {c.responsable ? nombre(c.responsable) : 'sin asignar'}</span>
                   </p>
-                  {r?.ultima_nota && <p className="text-xs text-slate-400 mt-0.5 truncate">«{r.ultima_nota}»</p>}
+                  {r?.ultima_nota && <p className="text-xs text-[#5d6d86] mt-0.5 truncate">«{r.ultima_nota}»</p>}
                 </div>
               </label>
             )
@@ -3567,6 +3666,8 @@ function FichaPatrocinio({ pat, centro, me, users, companies, contactos = new Ma
   const [nota, setNota] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [inicial] = useState(() => JSON.stringify([f, empresa?.id]))
+  const cerrar = useVentana(onClose, !!nota.trim() || JSON.stringify([f, empresa?.id]) !== inicial)
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
 
   useEffect(() => {
@@ -3647,13 +3748,13 @@ function FichaPatrocinio({ pat, centro, me, users, companies, contactos = new Ma
   )
   const sel = 'w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white'
   return (
-    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={cerrar}>
       <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-bold text-slate-900 flex items-center gap-2 min-w-0">
-            <Handshake className="w-4 h-4 text-slate-400 shrink-0" /><span className="truncate">{pat ? pat.nombre : 'Nueva empresa para patrocinio'}</span>
+            <Handshake className="w-4 h-4 text-[#5d6d86] shrink-0" /><span className="truncate">{pat ? pat.nombre : 'Nueva empresa para patrocinio'}</span>
           </h2>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
+          <button onClick={cerrar} className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100"><X className="w-4 h-4" /></button>
         </div>
 
         <div>
@@ -3664,7 +3765,7 @@ function FichaPatrocinio({ pat, centro, me, users, companies, contactos = new Ma
               <ContactoPracticas emp={enCrm} resumen={contactos.get(String(enCrm.id))} nombre={nombre} onAbrirEmpresa={onAbrirEmpresa} />
             </div>
           )}
-          {!empresa && <p className="mt-1 text-xs text-slate-400">Si ya la tenemos en el CRM, enlázala: se copian sus datos y se ve si ya la hemos contactado para prácticas.</p>}
+          {!empresa && <p className="mt-1 text-xs text-[#5d6d86]">Si ya la tenemos en el CRM, enlázala: se copian sus datos y se ve si ya la hemos contactado para prácticas.</p>}
         </div>
 
         <div className="grid sm:grid-cols-2 gap-3">
@@ -3740,11 +3841,11 @@ function FichaPatrocinio({ pat, centro, me, users, companies, contactos = new Ma
               <Plus className="w-3.5 h-3.5" />Añadir nota sin guardar cambios
             </button>
           )}
-          {notas === null ? <p className="text-xs text-slate-400">Cargando…</p> : notas.length > 0 && (
+          {notas === null ? <p className="text-xs text-[#5d6d86]">Cargando…</p> : notas.length > 0 && (
             <ol className="space-y-2 border-l-2 border-slate-100 pl-3 mt-1">
               {notas.map((n) => (
                 <li key={n.id} className={`text-sm ${esTarde(n.creado) ? 'rounded-lg bg-violet-50 border border-violet-200 px-2 py-1' : ''}`}>
-                  <p className={`text-xs ${esTarde(n.creado) ? 'text-violet-700 font-semibold' : 'text-slate-400'}`} title={esTarde(n.creado) ? TituloTarde : undefined}>
+                  <p className={`text-xs ${esTarde(n.creado) ? 'text-violet-700 font-semibold' : 'text-[#5d6d86]'}`} title={esTarde(n.creado) ? TituloTarde : undefined}>
                     {esTarde(n.creado) && <Moon className="w-3 h-3 inline -mt-0.5 mr-1" />}{fecha(n.creado)} · {n.usuario_nombre || 'Alguien'}
                     {n.estado_nuevo && <span className={`ml-1.5 px-1.5 py-0.5 rounded border text-[11px] font-medium ${estadoPat(n.estado_nuevo).color}`}>{estadoPat(n.estado_nuevo).label}</span>}
                   </p>
@@ -3755,11 +3856,11 @@ function FichaPatrocinio({ pat, centro, me, users, companies, contactos = new Ma
           )}
         </div>
 
-        {pat?.actualizado && <p className="text-xs text-slate-400">Última actualización: {fecha(pat.actualizado)}{pat.actualizado_por ? ` · ${pat.actualizado_por}` : ''}</p>}
+        {pat?.actualizado && <p className="text-xs text-[#5d6d86]">Última actualización: {fecha(pat.actualizado)}{pat.actualizado_por ? ` · ${pat.actualizado_por}` : ''}</p>}
         {err && <p className="text-sm text-rose-600">{err}</p>}
         <div className="flex gap-2 justify-end">
           {pat && puedeBorrar && <Btn variant="danger" onClick={borrar} disabled={busy} className="mr-auto"><Trash2 className="w-4 h-4" /></Btn>}
-          <Btn variant="ghost" onClick={onClose}>Cancelar</Btn>
+          <Btn variant="ghost" onClick={cerrar}>Cancelar</Btn>
           <Btn onClick={guardar} disabled={busy}><Save className="w-4 h-4" />{busy ? 'Guardando…' : 'Guardar'}</Btn>
         </div>
       </div>
@@ -3813,14 +3914,14 @@ function Patrocinios({ me, users, centro, companies, puntos, isAdmin, onAbrirEmp
     <div className="bg-white rounded-2xl border border-slate-200/80 px-4 py-3">
       <p className="text-xs text-slate-500">{titulo}</p>
       <p className={`text-2xl font-bold tabular-nums ${color}`}>{valor}</p>
-      {sub && <p className="text-xs text-slate-400">{sub}</p>}
+      {sub && <p className="text-xs text-[#5d6d86]">{sub}</p>}
     </div>
   )
   const pastilla = (activo) => `shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-xs border transition-colors ${
     activo ? 'bg-[#0e2d4d] text-white border-[#0e2d4d] font-bold' : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 font-medium'}`
 
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)] flex flex-wrap items-start gap-3">
         <div className="flex-1 min-w-[14rem]">
           <h2 className="text-lg font-bold flex items-center gap-2"><Handshake className="w-5 h-5 text-teal-300" />Patrocinios · {centro}</h2>
@@ -3860,7 +3961,7 @@ function Patrocinios({ me, users, centro, companies, puntos, isAdmin, onAbrirEmp
 
       <div className="flex flex-wrap gap-2">
         <div className="relative flex-1 min-w-[12rem]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#5d6d86] absolute left-3 top-1/2 -translate-y-1/2" />
           <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar empresa, sector, contacto…"
             className="w-full pl-9 pr-3 py-2 rounded-full border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30" />
         </div>
@@ -3873,9 +3974,9 @@ function Patrocinios({ me, users, centro, companies, puntos, isAdmin, onAbrirEmp
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] divide-y divide-slate-100">
-        {lista === null ? <p className="p-6 text-sm text-slate-400">Cargando…</p>
+        {lista === null ? <p className="p-6 text-sm text-[#5d6d86]">Cargando…</p>
           : visibles.length === 0 ? (
-            <p className="p-6 text-sm text-slate-400">
+            <p className="p-6 text-sm text-[#5d6d86]">
               {todas.length === 0 ? 'Todavía no hay ninguna empresa. Pulsa «Importar de Empresas» para traer de golpe las que ya conocemos (históricas, muy interesadas…), o añade a mano las que nos patrocinaron otros años.' : 'Ninguna empresa con estos filtros.'}
             </p>
           ) : visibles.map((p) => {
@@ -3888,7 +3989,7 @@ function Patrocinios({ me, users, centro, companies, puntos, isAdmin, onAbrirEmp
                   <p className="text-sm font-semibold text-slate-900 flex items-center gap-1.5 flex-wrap">
                     {p.nombre}
                     {p.ya_patrocino && <span title="Nos ha patrocinado algún año anterior" className="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700"><Star className="w-3 h-3 fill-amber-400 text-amber-500" />Ya patrocinó</span>}
-                    {p.empresa_id && <Building2 title="Enlazada con una empresa del CRM" className="w-3.5 h-3.5 text-slate-300" />}
+                    {p.empresa_id && <Building2 title="Enlazada con una empresa del CRM" className="w-3.5 h-3.5 text-slate-400" />}
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap gap-x-1.5">
                     <span>{p.responsable ? nombre(p.responsable) || 'Alguien' : 'Sin responsable'}</span>
@@ -3898,12 +3999,12 @@ function Patrocinios({ me, users, centro, companies, puntos, isAdmin, onAbrirEmp
                   </p>
                   {empresaDe(p) && (
                     <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                      <span className="text-slate-400">Prácticas:</span>
+                      <span className="text-[#5d6d86]">Prácticas:</span>
                       <Badge estadoId={empresaDe(p).estado} />
                       <span>{textoContacto(cont.mapa.get(String(p.empresa_id)))}</span>
                     </p>
                   )}
-                  {p.antecedentes && <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">{p.antecedentes}</p>}
+                  {p.antecedentes && <p className="text-xs text-[#5d6d86] mt-0.5 line-clamp-1">{p.antecedentes}</p>}
                 </div>
                 <span className={`shrink-0 whitespace-nowrap text-xs font-medium px-2 py-0.5 rounded border ${e.color}`}>{e.label}</span>
               </button>
@@ -3995,7 +4096,7 @@ function GruposTrabajo({ me, users, centro, miembros, isAdmin, puntosPatrocinio,
   const mios = miembros.filter((m) => m.usuario_id === me.id)
 
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
         <h2 className="text-lg font-bold flex items-center gap-2"><Star className="w-5 h-5 text-teal-300" />Grupos de trabajo · {centro}</h2>
         <p className="mt-1 text-sm text-white/75">
@@ -4025,12 +4126,12 @@ function GruposTrabajo({ me, users, centro, miembros, isAdmin, puntosPatrocinio,
               <div className="flex-1 min-w-0">
                 <h3 className="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                   {g.label}
-                  <span className="text-xs font-medium text-slate-400">{de.length} persona{de.length !== 1 ? 's' : ''}</span>
+                  <span className="text-xs font-medium text-[#5d6d86]">{de.length} persona{de.length !== 1 ? 's' : ''}</span>
                   {estoy && <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Estás aquí</span>}
                 </h3>
                 <p className="text-sm font-medium text-slate-700 mt-0.5">{g.titulo}</p>
                 <p className="text-sm text-slate-500 mt-0.5">{g.texto}</p>
-                <p className="text-xs text-slate-400 mt-1.5">
+                <p className="text-xs text-[#5d6d86] mt-1.5">
                   Hasta {RUBRICA_MAX} puntos por la rúbrica{g.id === 'patrocinios' && <> · +{puntosPatrocinio} por cada patrocinio firmado</>}
                 </p>
               </div>
@@ -4038,7 +4139,7 @@ function GruposTrabajo({ me, users, centro, miembros, isAdmin, puntosPatrocinio,
 
             {isAdmin ? (
               <div className="border-t border-slate-100">
-                {de.length === 0 && <p className="px-5 py-3 text-sm text-slate-400">Nadie en este grupo todavía.</p>}
+                {de.length === 0 && <p className="px-5 py-3 text-sm text-[#5d6d86]">Nadie en este grupo todavía.</p>}
                 {de.map((m) => {
                   const n = nombre(m.usuario_id)
                   const editado = borrador[m.id] !== undefined
@@ -4046,8 +4147,8 @@ function GruposTrabajo({ me, users, centro, miembros, isAdmin, puntosPatrocinio,
                     <div key={m.id} className="px-5 py-2.5 flex items-center gap-3 border-b border-slate-100 last:border-0 flex-wrap">
                       <span className="w-7 h-7 rounded-full bg-slate-100 text-slate-600 text-xs font-bold flex items-center justify-center shrink-0">{n[0]?.toUpperCase()}</span>
                       <span className="flex-1 min-w-[8rem] text-sm text-slate-800">
-                        {n}{m.usuario_id === me.id && <span className="text-slate-400"> (tú)</span>}
-                        <span className="block text-xs text-slate-400">{m.valorado ? `Valorado el ${fechaCorta(m.valorado)}` : 'Sin valorar'}</span>
+                        {n}{m.usuario_id === me.id && <span className="text-[#5d6d86]"> (tú)</span>}
+                        <span className="block text-xs text-[#5d6d86]">{m.valorado ? `Valorado el ${fechaCorta(m.valorado)}` : 'Sin valorar'}</span>
                       </span>
                       <label className="flex items-center gap-1.5 text-xs text-slate-500">
                         Rúbrica
@@ -4064,7 +4165,7 @@ function GruposTrabajo({ me, users, centro, miembros, isAdmin, puntosPatrocinio,
                         </button>
                       )}
                       <button onClick={() => quitar(m, n)} disabled={busy} title="Sacar del grupo"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40">
+                        className="p-1.5 rounded-lg text-[#5d6d86] hover:text-rose-600 hover:bg-rose-50 disabled:opacity-40">
                         <X className="w-4 h-4" />
                       </button>
                     </div>
@@ -4084,7 +4185,7 @@ function GruposTrabajo({ me, users, centro, miembros, isAdmin, puntosPatrocinio,
               </div>
             ) : (
               <div className="border-t border-slate-100 px-5 py-3 flex flex-wrap gap-1.5">
-                {de.length === 0 ? <p className="text-sm text-slate-400">Nadie en este grupo todavía.</p> : de.map((m) => (
+                {de.length === 0 ? <p className="text-sm text-[#5d6d86]">Nadie en este grupo todavía.</p> : de.map((m) => (
                   <span key={m.id} className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs ${m.usuario_id === me.id ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold' : 'bg-slate-100 text-slate-700'}`}>
                     {nombre(m.usuario_id)}
                     {m.usuario_id === me.id && m.valorado && <span className="font-normal text-emerald-700">· {m.puntos}/{RUBRICA_MAX} pts</span>}
@@ -4134,7 +4235,7 @@ function PlantillaCorreo({ centro, centros, me, onChanged }) {
     <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-5">
       <button onClick={() => setAbierta(!abierta)} className="w-full flex items-center justify-between gap-2 text-left">
         <h3 className="font-bold text-slate-900 flex items-center gap-2"><Send className="w-4 h-4 text-blue-600" />Plantilla de correo de {centro}</h3>
-        <ChevronRight className={`w-4 h-4 text-slate-400 transition-transform ${abierta ? 'rotate-90' : ''}`} />
+        <ChevronRight className={`w-4 h-4 text-[#5d6d86] transition-transform ${abierta ? 'rotate-90' : ''}`} />
       </button>
       <p className="text-xs text-slate-500 mt-1">
         Es lo que se copia al pulsar «Plantilla de contacto» en una empresa. Cada persona de {centro} la envía con su nombre en la firma.
@@ -4149,7 +4250,7 @@ function PlantillaCorreo({ centro, centros, me, onChanged }) {
           <div>
             <label className={etiqueta}>Texto del correo</label>
             <textarea value={f.cuerpo} onChange={set('cuerpo')} rows={14} className={`${campo} font-mono text-xs leading-relaxed`} />
-            <p className="text-xs text-slate-400 mt-1">
+            <p className="text-xs text-[#5d6d86] mt-1">
               Una línea en blanco separa párrafos · «- » al principio de la línea hace una viñeta · **texto** va en negrita · «---» es una línea separadora.
               Se rellenan solos: {'{contacto}'}, {'{mi_nombre}'}, {'{empresa}'}, {'{correo_centro}'}, {'{centro}'}.
             </p>
@@ -4249,19 +4350,19 @@ function BaremoPuntos({ centro, baremo, onChanged }) {
           </label>
         ))}
         <label className="flex items-center justify-between gap-3 text-sm sm:col-span-2 border-t border-slate-100 pt-3 mt-1">
-          <span className="text-slate-700">Seguimiento quincenal cumplido <span className="text-slate-400">(0 = desactivado en este centro: sin aviso ni puntos)</span></span>
+          <span className="text-slate-700">Seguimiento quincenal cumplido <span className="text-[#5d6d86]">(0 = desactivado en este centro: sin aviso ni puntos)</span></span>
           <input type="number" min="0" max="100" value={f.quincena}
             onChange={(ev) => setF((p) => ({ ...p, quincena: num(ev.target.value) }))}
             className="w-16 px-2 py-1 rounded-lg border border-slate-300 text-sm text-right tabular-nums" />
         </label>
         <label className="flex items-center justify-between gap-3 text-sm sm:col-span-2">
-          <span className="text-slate-700">Ir a una reunión <span className="text-slate-400">(valor por defecto al crearla)</span></span>
+          <span className="text-slate-700">Ir a una reunión <span className="text-[#5d6d86]">(valor por defecto al crearla)</span></span>
           <input type="number" min="0" max="100" value={f.reunion}
             onChange={(ev) => setF((p) => ({ ...p, reunion: num(ev.target.value) }))}
             className="w-16 px-2 py-1 rounded-lg border border-slate-300 text-sm text-right tabular-nums" />
         </label>
         <label className="flex items-center justify-between gap-3 text-sm sm:col-span-2">
-          <span className="text-slate-700">Patrocinio firmado <span className="text-slate-400">(para quien lo consigue)</span></span>
+          <span className="text-slate-700">Patrocinio firmado <span className="text-[#5d6d86]">(para quien lo consigue)</span></span>
           <input type="number" min="0" max="500" value={f.patrocinio}
             onChange={(ev) => setF((p) => ({ ...p, patrocinio: Math.max(0, Math.min(500, parseInt(ev.target.value, 10) || 0)) }))}
             className="w-16 px-2 py-1 rounded-lg border border-slate-300 text-sm text-right tabular-nums" />
@@ -4281,7 +4382,7 @@ function BaremoPuntos({ centro, baremo, onChanged }) {
           </button>
         )}
       </div>
-      <p className="text-xs text-slate-400 mt-3">Al cambiarlo se recalculan los puntos de todo el periodo con el baremo nuevo.</p>
+      <p className="text-xs text-[#5d6d86] mt-3">Al cambiarlo se recalculan los puntos de todo el periodo con el baremo nuevo.</p>
     </div>
   )
 }
@@ -4411,15 +4512,20 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
   const rolesQuePuedo = ROLES.filter(([id]) => isSuper || id !== 'superadmin')
 
   return (
-    <div className="max-w-2xl mx-auto space-y-4">
-      <div className="bg-blue-50 border border-blue-200 rounded-2xl p-5 text-sm text-blue-900">
+    <div className="max-w-5xl mx-auto space-y-4">
+      <Cabecera Icono={Users} titulo={`Equipo · ${miCentro}`}>
+        <details className="mt-1 text-sm text-white/80">
+          <summary className="cursor-pointer select-none font-medium">Cómo funciona esta pestaña</summary>
+          <p className="mt-2">
         {isSuper
           ? <>Eres <strong>admin general</strong>: estás viendo <strong>{miCentro}</strong>; cambia de centro con las pestañas de centro en Empresas. Puedes mover gente de centro y nombrar admins de centro o generales. </>
           : <>Eres <strong>admin de centro</strong> de {miCentro}: gestionas a tu gente y repartes empresas del bote solo a personas de {miCentro}. </>}
         Para incorporar a alguien: pídele que se <strong>registre</strong> en esta misma página. Aparecerá aquí
         como pendiente y no verá nada hasta que pulses <strong>Aprobar</strong>. Después podrás asignarle empresas o hacerle admin. Si alguien olvida su contraseña,
         pulsa la llave junto a su nombre para ponerle una temporal. Para borrar a alguien, pulsa la papelera: se borra su cuenta y podrá volver a registrarse con el mismo email.
-      </div>
+          </p>
+        </details>
+      </Cabecera>
       {err && <p className="text-sm text-rose-600">{err}</p>}
       {passOk && <p className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{passOk}</p>}
 
@@ -4469,7 +4575,7 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
                   {u.nombre}
                   {esAdminRol(u.rol) && <Shield className={`w-3.5 h-3.5 ${u.rol === 'superadmin' ? 'text-[#0e2d4d] fill-[#0e2d4d]/20' : 'text-blue-600'}`} />}
                   {u.rol === 'superadmin' && <span className="text-xs text-[#0e2d4d] font-semibold">General</span>}
-                  {u.id === me.id && <span className="text-xs text-slate-400">(tú)</span>}
+                  {u.id === me.id && <span className="text-xs text-[#5d6d86]">(tú)</span>}
                 </p>
                 <p className="text-xs text-slate-500">
                   {cuenta(u.id)} asignada{cuenta(u.id) !== 1 ? 's' : ''} ·{' '}
@@ -4479,7 +4585,7 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
                 </p>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
               <button
                 onClick={() => asignarLote(u)}
                 disabled={asignando === u.id || libres.length === 0}
@@ -4517,12 +4623,6 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
               <Handshake className="w-3.5 h-3.5" />Patrocinios
             </button>
             {selCentro(u)}
-            {u.id !== me.id && (isSuper || u.rol !== 'superadmin') && (
-              <button onClick={() => borrarUsuario(u)} title="Borrar del CRM (podrá volver a registrarse)"
-                className="p-1.5 rounded-lg border border-slate-300 text-slate-400 hover:text-rose-600 hover:bg-rose-50">
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
             <select
               value={u.rol}
               onChange={(e) => cambiarRol(u, e.target.value)}
@@ -4531,6 +4631,12 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
             >
               {(u.rol === 'superadmin' && !isSuper ? ROLES : rolesQuePuedo).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
+            {u.id !== me.id && (isSuper || u.rol !== 'superadmin') && (
+              <button onClick={() => borrarUsuario(u)} title="Borrar del CRM (podrá volver a registrarse)"
+                className="ml-auto sm:ml-0 w-10 sm:w-auto inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-300 text-[#5d6d86] hover:text-rose-600 hover:bg-rose-50">
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
             </div>
           </div>
         ))}
@@ -4567,15 +4673,15 @@ function MiQuincena({ me, companies, onAbrir, puntos = PUNTOS.quincena }) {
     if (ids.length === 0) { setQ(null); return }
     const trozos = []
     for (let i = 0; i < ids.length; i += 100) trozos.push(ids.slice(i, i + 100))
-    Promise.all(trozos.map((t) => traerTodo(() => supabase
+    Promise.all([traerIdsResponsable(), ...trozos.map((t) => traerTodo(() => supabase
       .from('historial')
       .select('id, empresa_id, usuario_id, accion, detalle, estado_nuevo, creado')
       .in('empresa_id', t)
       .order('creado', { ascending: true })
-      .order('id', { ascending: true }))))
-      .then((partes) => {
+      .order('id', { ascending: true })))])
+      .then(([ids, ...partes]) => {
         if (!vivo) return
-        const qs = evaluarQuincenas(partes.flat(), mias, hoy, [me])[me.id] || []
+        const qs = evaluarQuincenas(conIds(partes.flat(), ids), mias, hoy, [me])[me.id] || []
         setQ(qs.find((x) => x.enCurso) || null)
       })
       .catch(() => vivo && setQ(null))
@@ -4640,7 +4746,7 @@ function BuscadorEmpresa({ companies, valor, onCambiar, placeholder = 'Todas las
     : []
   return (
     <div className="relative min-w-[11rem]">
-      <Building2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+      <Building2 className="w-3.5 h-3.5 text-[#5d6d86] absolute left-2.5 top-1/2 -translate-y-1/2" />
       <input value={texto} onChange={(e) => { setTexto(e.target.value); setAbierto(true) }}
         onFocus={() => setAbierto(true)} onBlur={() => setTimeout(() => setAbierto(false), 150)}
         onKeyDown={(e) => { if (e.key === 'Enter' && sugerencias[0]) onCambiar({ id: sugerencias[0].id, nombre: sugerencias[0].nombre }) }}
@@ -4649,14 +4755,14 @@ function BuscadorEmpresa({ companies, valor, onCambiar, placeholder = 'Todas las
       {abierto && q && (
         <ul className="absolute z-20 mt-1 left-0 w-72 max-w-[80vw] bg-white border border-slate-200 rounded-xl shadow-lg py-1 text-xs">
           {sugerencias.length === 0 ? (
-            <li className="px-3 py-2 text-slate-400">Ninguna empresa coincide</li>
+            <li className="px-3 py-2 text-[#5d6d86]">Ninguna empresa coincide</li>
           ) : sugerencias.map((c) => (
             <li key={c.id}>
               <button onMouseDown={(e) => e.preventDefault()} onClick={() => onCambiar({ id: c.id, nombre: c.nombre })}
                 className="w-full text-left px-3 py-1.5 hover:bg-slate-50 flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full shrink-0 ${estadoDe(c.estado).dot}`} />
                 <span className="truncate text-slate-800">{c.nombre}</span>
-                {c.cif && <span className="ml-auto text-slate-400 shrink-0">{c.cif}</span>}
+                {c.cif && <span className="ml-auto text-[#5d6d86] shrink-0">{c.cif}</span>}
               </button>
             </li>
           ))}
@@ -4679,6 +4785,8 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
   const [filas, setFilas] = useState(null)
   const [err, setErr] = useState('')
   const [recarga, setRecarga] = useState(0) // sube al corregir un seguimiento
+  const [tope, setTope] = useState(60) // cuántos se pintan; «Ver más» enseña el resto
+  useEffect(() => setTope(60), [dias, persona, empresa?.id, tipo, soloTarde, busca])
 
   useEffect(() => {
     // Al recargar tras corregir una nota no se vacía la lista, para no perder el sitio
@@ -4688,7 +4796,7 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
       let q = supabase
         .from('historial')
         .select('*') // incluye editado / editado_por si ya se ha ejecutado migracion_editar_seguimiento.sql
-      q = empresa ? q.eq('empresa_id', empresa.id) : q.gte('creado', sumarDias(-dias) + 'T00:00:00')
+      q = empresa ? q.eq('empresa_id', empresa.id) : q.gte('creado', sumarDias(dias === 1 ? -1 : 1 - dias) + 'T00:00:00')
       return q.order('creado', { ascending: false }).order('id', { ascending: false })
     })
       .then(setFilas)
@@ -4720,8 +4828,10 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
   const nTarde = entradas.filter((h) => esSeguimiento(h) && esTarde(h.creado)).length
 
   // Agrupadas por día
+  const totalDia = {}
+  for (const h of entradas) { const d = isoDia(new Date(h.creado)); totalDia[d] = (totalDia[d] || 0) + 1 }
   const porDia = []
-  for (const h of entradas) {
+  for (const h of entradas.slice(0, tope)) {
     const d = isoDia(new Date(h.creado))
     if (!porDia.length || porDia[porDia.length - 1].dia !== d) porDia.push({ dia: d, items: [] })
     porDia[porDia.length - 1].items.push(h)
@@ -4756,34 +4866,34 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
   const elegirEmpresa = (id, nombre) => { setEmpresa({ id, nombre }); window.scrollTo({ top: 0, behavior: 'smooth' }) }
 
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
+      <Cabecera Icono={History} titulo="Últimos cambios del CRM">
+        <p className="mt-1 text-sm text-white/75">Quién ha contactado con cada empresa y qué se apuntó en ese momento.</p>
+      </Cabecera>
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-5">
-        <h2 className="font-bold text-slate-900 flex items-center gap-1.5 mb-3">
-          <History className="w-4 h-4 text-slate-400" />Últimos cambios del CRM
-        </h2>
         <div className="flex flex-wrap items-center gap-2">
           {empresa ? (
-            <span className="px-2.5 py-1 rounded-lg border border-blue-600 bg-blue-50 text-blue-700 font-medium text-xs">Todo su historial</span>
+            <span className="px-2.5 py-1 rounded-lg border border-[#0e2d4d] bg-[#0e2d4d] text-white font-medium text-xs">Todo su historial</span>
           ) : [[1, 'Hoy y ayer'], [7, '7 días'], [30, '30 días']].map(([n, label]) => (
             <button key={n} onClick={() => setDias(n)}
-              className={`px-2.5 py-1 rounded-lg border text-xs ${dias === n ? 'border-blue-600 bg-blue-50 text-blue-700 font-medium' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
+              className={`px-2.5 py-1 rounded-lg border text-xs ${dias === n ? 'border-[#0e2d4d] bg-[#0e2d4d] text-white font-medium' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
               {label}
             </button>
           ))}
-          <span className="w-px h-5 bg-slate-200 mx-1" />
+          <span className="hidden sm:block w-px h-5 bg-slate-200 mx-1" />
           <BuscadorEmpresa companies={companies} valor={empresa} onCambiar={setEmpresa} />
           <select value={persona} onChange={(e) => setPersona(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            className="w-full sm:w-auto px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
             <option value="">Todo el equipo</option>
             {users.map((u) => <option key={u.id} value={u.id}>{u.nombre}</option>)}
           </select>
           <select value={tipo} onChange={(e) => setTipo(e.target.value)}
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
+            className="w-full sm:w-auto px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white">
             <option value="seguimientos">Notas y cambios de estado</option>
             <option value="todo">Todos los movimientos</option>
           </select>
-          <div className="relative flex-1 min-w-[10rem]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative flex-1 max-sm:basis-full min-w-[10rem]">
+            <Search className="w-3.5 h-3.5 text-[#5d6d86] absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder={empresa ? 'Buscar en las notas…' : 'Buscar empresa o nota…'}
               className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30" />
           </div>
@@ -4802,11 +4912,11 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
       {resumen && (
         <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-5 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Building2 className="w-4 h-4 text-slate-400" />
+            <Building2 className="w-4 h-4 text-[#5d6d86]" />
             {empActual ? (
               <button onClick={() => onAbrir(empActual)} className="font-bold text-slate-900 hover:underline text-left">{empActual.nombre}</button>
             ) : (
-              <span className="font-bold text-slate-400 line-through" title="Empresa eliminada">{empresa.nombre}</span>
+              <span className="font-bold text-[#5d6d86] line-through" title="Empresa eliminada">{empresa.nombre}</span>
             )}
             {empActual && (
               <span className={`px-1.5 py-0.5 rounded border text-xs font-medium ${estadoDe(empActual.estado).color}`}>{estadoDe(empActual.estado).label}</span>
@@ -4814,7 +4924,7 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
             {empActual && <span className="text-xs text-slate-500">· Responsable: {empActual.responsable ? nombreDe(empActual.responsable) : 'sin asignar'}</span>}
           </div>
           {resumen.total === 0 ? (
-            <p className="text-sm text-slate-400">{persona ? 'Esta persona no ha registrado' : 'Nadie ha registrado todavía'} ningún contacto con esta empresa.</p>
+            <p className="text-sm text-[#5d6d86]">{persona ? 'Esta persona no ha registrado' : 'Nadie ha registrado todavía'} ningún contacto con esta empresa.</p>
           ) : (
             <>
               <p className="text-sm text-slate-600">
@@ -4824,7 +4934,7 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
               </p>
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs text-slate-400">
+                  <tr className="text-left text-xs text-[#5d6d86]">
                     <th className="font-medium pb-1">Persona</th>
                     <th className="font-medium pb-1 text-right">Contactos</th>
                     <th className="font-medium pb-1 pl-3">Último</th>
@@ -4853,13 +4963,13 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
 
       {err && <p className="text-sm text-rose-600">{err}</p>}
       {filas === null ? (
-        <p className="text-sm text-slate-400 px-1">Cargando…</p>
+        <p className="text-sm text-[#5d6d86] px-1">Cargando…</p>
       ) : porDia.length === 0 ? (
-        empresa ? null : <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-sm text-slate-400">No hay cambios en este periodo.</div>
+        empresa ? null : <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-sm text-[#5d6d86]">No hay cambios en este periodo.</div>
       ) : porDia.map(({ dia, items }) => (
         <div key={dia}>
           <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide px-1 mb-2 first-letter:uppercase">
-            {tituloDia(dia)} <span className="text-slate-400 font-normal normal-case">· {items.length}</span>
+            {tituloDia(dia)} <span className="text-[#5d6d86] font-normal normal-case">· {totalDia[dia]}</span>
           </p>
           <ol className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] divide-y divide-slate-100 overflow-hidden">
             {items.map((h) => {
@@ -4870,16 +4980,16 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     {tarde
                       ? <span className="text-xs text-violet-700 font-bold tabular-nums w-10 shrink-0 inline-flex items-center gap-0.5" title={TituloTarde}>{hora(h.creado)}<Moon className="w-3 h-3" /></span>
-                      : <span className="text-xs text-slate-400 tabular-nums w-10 shrink-0">{hora(h.creado)}</span>}
+                      : <span className="text-xs text-[#5d6d86] tabular-nums w-10 shrink-0">{hora(h.creado)}</span>}
                     {emp ? (
                       <button onClick={() => onAbrir(emp)} className="font-semibold text-slate-900 hover:underline text-left">{h.empresa_nombre || emp.nombre}</button>
                     ) : (
-                      <span className="font-semibold text-slate-400 line-through" title="Empresa eliminada">{h.empresa_nombre || '(empresa eliminada)'}</span>
+                      <span className="font-semibold text-[#5d6d86] line-through" title="Empresa eliminada">{h.empresa_nombre || '(empresa eliminada)'}</span>
                     )}
                     {!empresa && (
                       <button onClick={() => elegirEmpresa(h.empresa_id, h.empresa_nombre || emp?.nombre || '(empresa eliminada)')}
                         title="Ver todo el seguimiento de esta empresa"
-                        className="p-0.5 rounded text-slate-400 hover:text-blue-700 hover:bg-blue-50">
+                        className="px-2 sm:px-0.5 py-0.5 rounded text-[#5d6d86] hover:text-blue-700 hover:bg-blue-50">
                         <History className="w-3.5 h-3.5" />
                       </button>
                     )}
@@ -4893,9 +5003,9 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
                     <span className="text-xs text-slate-500 ml-auto">{h.usuario_nombre}</span>
                   </div>
                   {(h.accion === 'estado' || h.accion === 'nota') ? (
-                    <TextoSeguimiento h={h} puede className="mt-1 pl-12" onGuardado={() => setRecarga((r) => r + 1)} />
+                    <TextoSeguimiento h={h} puede className="mt-1 sm:pl-12" onGuardado={() => setRecarga((r) => r + 1)} />
                   ) : h.detalle ? (
-                    <p className="mt-1 pl-12 text-xs text-slate-600 break-words">{detalleLegible(h)}</p>
+                    <p className="mt-1 sm:pl-12 text-xs text-slate-600 break-words">{detalleLegible(h)}</p>
                   ) : null}
                 </li>
               )
@@ -4903,6 +5013,9 @@ function Seguimiento({ users, companies, nombreDe, version, onAbrir }) {
           </ol>
         </div>
       ))}
+      {filas !== null && entradas.length > tope && (
+        <Btn variant="ghost" onClick={() => setTope(tope + 60)} className="w-full">Ver más · quedan {entradas.length - tope}</Btn>
+      )}
     </div>
   )
 }
@@ -4984,7 +5097,7 @@ const BtnMini = ({ children, ...props }) => (
 
 function Tarjeta({ titulo, sub, acciones, children }) {
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-5">
+    <div className="min-w-0 bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-4 sm:p-5">
       <div className="flex items-start justify-between gap-3 flex-wrap mb-4">
         <div className="min-w-0">
           <h3 className="font-bold text-slate-900">{titulo}</h3>
@@ -5010,7 +5123,7 @@ function BarrasSvg({ datos, svgRef, color = COLORES_SERIE[0], vacio = 'No hay da
   const cabe = Math.max(8, Math.floor((IZQ - 14) / 7)) // caracteres que caben en la columna de nombres
   return (
     <div ref={caja} className="relative">
-      {!datos.length ? <p className="text-sm text-slate-400">{vacio}</p> : (
+      {!datos.length ? <p className="text-sm text-[#5d6d86]">{vacio}</p> : (
       <svg ref={svgRef} xmlns="http://www.w3.org/2000/svg" width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block" fontFamily={FUENTE} role="img"
         onMouseLeave={() => setHover(null)}>
         {datos.map((x, i) => {
@@ -5020,9 +5133,9 @@ function BarrasSvg({ datos, svgRef, color = COLORES_SERIE[0], vacio = 'No hay da
             <g key={x.id} onMouseEnter={() => setHover(i)}>
               <rect x={0} y={y} width={W} height={F} rx="6" fill={hover === i ? '#f1f5f9' : '#ffffff'} />
               <text x={IZQ - 10} y={y + F / 2 + 4.5} textAnchor="end" fontSize="13"
-                fill={x.apagado ? '#94a3b8' : '#334155'} fontStyle={x.apagado ? 'italic' : 'normal'}>{recorta(x.label, cabe)}</text>
+                fill={x.apagado ? '#64748b' : '#334155'} fontStyle={x.apagado ? 'italic' : 'normal'}>{recorta(x.label, cabe)}</text>
               {w > 0 && <rect x={IZQ} y={y + 7} width={w} height={F - 14} rx="4" fill={x.color || color} />}
-              <text x={IZQ + w + 8} y={y + F / 2 + 4.5} fontSize="13" fontWeight="700" fill={x.valor ? '#0f172a' : '#94a3b8'}>{x.texto ?? x.valor}</text>
+              <text x={IZQ + w + 8} y={y + F / 2 + 4.5} fontSize="13" fontWeight="700" fill={x.valor ? '#0f172a' : '#64748b'}>{x.texto ?? x.valor}</text>
             </g>
           )
         })}
@@ -5265,7 +5378,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
     <div className="bg-white rounded-2xl border border-slate-200/80 px-4 py-3">
       <p className="text-2xl font-bold text-slate-900 tabular-nums">{valor}</p>
       <p className="text-xs font-medium text-slate-600">{label}</p>
-      {sub && <p className="text-[11px] text-slate-400 mt-0.5">{sub}</p>}
+      {sub && <p className="text-[11px] text-[#5d6d86] mt-0.5">{sub}</p>}
     </div>
   )
   const subPng = `CRM IAESTE · ${todos ? 'Todos los centros' : (centros.find((c) => c.id === verEf)?.nombre || verEf)} · del ${diaLargo(desde + 'T00:00:00')} al ${diaLargo(hasta + 'T00:00:00')}`
@@ -5275,10 +5388,10 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
 
   return (
     <div className="space-y-4">
-      <div className="bg-[#0d2b45] text-white rounded-2xl p-5">
+      <div className="bg-[#0e2d4d] text-white rounded-2xl p-5 shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
         <div className="flex items-start justify-between gap-3 flex-wrap">
           <div>
-            <h2 className="text-lg font-bold flex items-center gap-2"><BarChart3 className="w-5 h-5 text-sky-300" />Estadísticas de contacto</h2>
+            <h2 className="text-lg font-bold flex items-center gap-2"><BarChart3 className="w-5 h-5 text-teal-300" />Estadísticas de contacto</h2>
             <p className="text-sm text-white/70 mt-0.5">Quién contacta, cuánto y con qué empresas, {todos ? 'por centro' : `en ${centros.find((c) => c.id === verEf)?.nombre || verEf}`}.</p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -5307,13 +5420,13 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
           <span className="text-white/60 text-sm">a</span>
           <input type="date" value={hasta} min={desde} onChange={(e) => e.target.value && setHasta(e.target.value)}
             className="px-2.5 py-1.5 rounded-lg border border-white/20 text-sm bg-white text-slate-900" />
-          <span className="flex gap-1.5">{atajo('Curso', INICIO_CURSO())}{atajo('30 días', sumarDias(-30))}{atajo('7 días', sumarDias(-7))}</span>
+          <span className="flex gap-1.5">{atajo('Curso', INICIO_CURSO())}{atajo('30 días', sumarDias(-29))}{atajo('7 días', sumarDias(-6))}</span>
         </div>
       </div>
 
       {err && <p className="text-sm text-rose-600">{err}</p>}
       {hist === null ? (
-        <p className="text-sm text-slate-400 px-1">Cargando…</p>
+        <p className="text-sm text-[#5d6d86] px-1">Cargando…</p>
       ) : (
         <>
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
@@ -5324,14 +5437,14 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
             <Cifra valor={becas} label="Becas registradas" sub="en el periodo" />
           </div>
 
-          <Tarjeta titulo="Contactos por semana" sub={todos ? 'Cada línea es un centro. Pasa el ratón para ver los números de cada semana.' : 'Pasa el ratón para ver los números de cada semana.'}
+          <Tarjeta titulo="Contactos por semana" sub={todos ? 'Cada línea es un centro. Pasa el ratón (o toca) para ver los números de cada semana.' : 'Pasa el ratón (o toca) para ver los números de cada semana.'}
             acciones={png(refSemanas, 'contactos-por-semana', 'Contactos por semana', series)}>
             {series.length > 1 && (
               <div className="flex flex-wrap gap-x-4 gap-y-1 mb-3 text-xs text-slate-600">
                 {series.map((s) => (
                   <span key={s.id} className="inline-flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full" style={{ background: s.color }} />{s.nombre}
-                    <span className="text-slate-400 tabular-nums">· {s.valores.reduce((a, b) => a + b, 0)}</span>
+                    <span className="text-[#5d6d86] tabular-nums">· {s.valores.reduce((a, b) => a + b, 0)}</span>
                   </span>
                 ))}
               </div>
@@ -5346,9 +5459,9 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
                 datos={porCentro.filter((r) => r.id).map((r) => ({ id: r.id, label: r.id, valor: r.activos, color: colorCentro(r.id),
                   tip: `${r.nombre}: ${r.activos} de ${r.miembros} miembros (${pct(r.activos, r.miembros)} %) · ${r.contactos} contactos` }))} />
               <div className="overflow-x-auto mt-4">
-                <table className="w-full text-sm">
+                <table className="w-full text-sm [&_th]:px-2 [&_td]:px-2 [&_th]:whitespace-nowrap [&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
                   <thead>
-                    <tr className="text-xs text-slate-400 uppercase tracking-wide text-right">
+                    <tr className="text-xs text-[#5d6d86] uppercase tracking-wide text-right">
                       <th className="text-left font-medium pb-2">Centro</th>
                       <th className="font-medium pb-2">Miembros</th>
                       <th className="font-medium pb-2" title="Han hecho al menos un contacto en el periodo">Activos</th>
@@ -5361,15 +5474,15 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
                   <tbody>
                     {porCentro.map((r) => (
                       <tr key={r.id || 'na'} className="border-t border-slate-100 text-right tabular-nums">
-                        <td className={`text-left py-2 ${r.id ? 'text-slate-800 font-medium' : 'text-slate-400 italic'}`}>
+                        <td className={`text-left py-2 ${r.id ? 'whitespace-nowrap' : 'min-w-[8rem]'} ${r.id ? 'text-slate-800 font-medium' : 'text-[#5d6d86] italic'}`}>
                           <span className="inline-block w-2 h-2 rounded-full mr-2" style={{ background: colorCentro(r.id) }} />{r.id || r.nombre}
                         </td>
                         <td className="text-slate-500">{r.id ? r.miembros : '—'}</td>
-                        <td className="text-slate-700">{r.id ? <>{r.activos} <span className="text-slate-400 text-xs">({pct(r.activos, r.miembros)} %)</span></> : '—'}</td>
+                        <td className="text-slate-700 whitespace-nowrap">{r.id ? <>{r.activos} <span className="text-[#5d6d86] text-xs">({pct(r.activos, r.miembros)} %)</span></> : '—'}</td>
                         <td className="text-slate-900 font-semibold">{r.contactos}</td>
                         <td className="text-slate-500">{r.empresas}</td>
                         <td className="text-slate-500">{r.activos ? (r.contactos / r.activos).toLocaleString('es-ES', { maximumFractionDigits: 1 }) : '—'}</td>
-                        <td className={r.becas ? 'text-emerald-700 font-semibold' : 'text-slate-300'}>{r.becas}</td>
+                        <td className={r.becas ? 'text-emerald-700 font-semibold' : 'text-slate-400'}>{r.becas}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -5384,12 +5497,12 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
                 datos={porPersona.map((p) => ({ id: p.u.id, label: p.u.nombre, valor: p.n, apagado: !p.n,
                   tip: p.n ? `${p.empresas} empresa${p.empresas !== 1 ? 's' : ''} distinta${p.empresas !== 1 ? 's' : ''} · último contacto el ${diaLargo(p.ultimo)}` : 'Ningún contacto en este periodo' }))} />
               {deBorrados.length > 0 && (
-                <p className="text-xs text-slate-400 mt-3">Además hay {deBorrados.length} contactos de gente que ya no está en el CRM; cuentan en las cifras de empresas pero no en esta lista.</p>
+                <p className="text-xs text-[#5d6d86] mt-3">Además hay {deBorrados.length} contactos de gente que ya no está en el CRM; cuentan en las cifras de empresas pero no en esta lista.</p>
               )}
             </Tarjeta>
           )}
 
-          <div className="grid md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Tarjeta titulo="Veces que se ha contactado cada empresa" sub={`${porEmpresa.length} empresas contactadas en el periodo.`}
               acciones={png(refVeces, 'veces-por-empresa', 'Veces que se ha contactado cada empresa')}>
               <BarrasSvg svgRef={refVeces} datos={porEmpresa.length ? veces : []} color={todos ? COLORES_SERIE[0] : colorCentro(verEf)} />
@@ -5403,11 +5516,11 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
           <Tarjeta titulo="Empresas con becas conseguidas"
             sub={`${conBeca.length ? `${conBeca.length} empresa${conBeca.length !== 1 ? 's' : ''} · ${totalConBeca} beca${totalConBeca !== 1 ? 's' : ''}. ` : ''}Las que están ahora en «Beca conseguida», con todas sus prácticas registradas: no depende de las fechas.`}
             acciones={conBeca.length > 0 && <BtnMini onClick={exportarBecas}><FileSpreadsheet className="w-3.5 h-3.5" />CSV</BtnMini>}>
-            {conBeca.length === 0 ? <p className="text-sm text-slate-400">Todavía no hay ninguna empresa con beca conseguida.</p> : (
+            {conBeca.length === 0 ? <p className="text-sm text-[#5d6d86]">Todavía no hay ninguna empresa con beca conseguida.</p> : (
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className="w-full text-sm [&_th]:px-2 [&_td]:px-2 [&_th]:whitespace-nowrap [&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
                   <thead>
-                    <tr className="text-xs text-slate-400 uppercase tracking-wide text-left">
+                    <tr className="text-xs text-[#5d6d86] uppercase tracking-wide text-left">
                       <th className="font-medium pb-2">Empresa</th>
                       {todos && <th className="font-medium pb-2">Centro</th>}
                       <th className="font-medium pb-2">Quién la lleva</th>
@@ -5417,13 +5530,13 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
                   <tbody>
                     {conBeca.map((e) => (
                       <tr key={e.id} className="border-t border-slate-100">
-                        <td className="py-2 pr-3 text-slate-800 font-medium">{e.nombre}</td>
+                        <td className="py-2 pr-3 min-w-[9rem] text-slate-800 font-medium">{e.nombre}</td>
                         {todos && (
                           <td className="pr-3 text-slate-600 whitespace-nowrap">
                             <span className="inline-block w-2 h-2 rounded-full mr-2" style={{ background: colorCentro(e.centro) }} />{e.centro}
                           </td>
                         )}
-                        <td className={`pr-3 ${e.persona ? 'text-slate-500' : 'text-slate-400 italic'}`}>{e.persona || 'Sin asignar'}</td>
+                        <td className={`pr-3 ${e.persona ? 'text-slate-500' : 'text-[#5d6d86] italic'}`}>{e.persona || 'Sin asignar'}</td>
                         <td className={`text-right tabular-nums ${e.n ? 'font-bold text-emerald-700' : 'text-amber-700 text-xs'}`}>{e.n || 'sin registrar'}</td>
                       </tr>
                     ))}
@@ -5434,11 +5547,11 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
           </Tarjeta>
 
           <Tarjeta titulo="Empresas más contactadas" sub="Las diez con más contactos en el periodo.">
-            {porEmpresa.length === 0 ? <p className="text-sm text-slate-400">No hay contactos en este periodo.</p> : (
+            {porEmpresa.length === 0 ? <p className="text-sm text-[#5d6d86]">No hay contactos en este periodo.</p> : (
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className="w-full text-sm [&_th]:px-2 [&_td]:px-2 [&_th]:whitespace-nowrap [&_td:first-child]:pl-0 [&_th:first-child]:pl-0">
                   <thead>
-                    <tr className="text-xs text-slate-400 uppercase tracking-wide text-left">
+                    <tr className="text-xs text-[#5d6d86] uppercase tracking-wide text-left">
                       <th className="font-medium pb-2">Empresa</th>
                       <th className="font-medium pb-2 text-right pr-4">Veces</th>
                       <th className="font-medium pb-2">Quién</th>
@@ -5451,11 +5564,11 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
                       const c = empresaPorId.get(e.id)
                       return (
                         <tr key={e.id} className="border-t border-slate-100">
-                          <td className="py-2 pr-3 text-slate-800 font-medium">{e.nombre}</td>
+                          <td className="py-2 pr-3 min-w-[9rem] text-slate-800 font-medium">{e.nombre}</td>
                           <td className="text-right pr-4 font-bold tabular-nums text-slate-900">{e.n}</td>
                           <td className="pr-3 text-slate-500 text-xs">{[...e.gente].join(', ')}</td>
                           <td className="pr-3 text-slate-500 text-xs whitespace-nowrap">{diaLargo(e.ultimo)}</td>
-                          <td>{c ? <Badge estadoId={c.estado} /> : <span className="text-xs text-slate-400 italic">borrada</span>}</td>
+                          <td>{c ? <Badge estadoId={c.estado} /> : <span className="text-xs text-[#5d6d86] italic">borrada</span>}</td>
                         </tr>
                       )
                     })}
@@ -5465,7 +5578,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
             )}
           </Tarjeta>
 
-          <p className="text-xs text-slate-400 leading-relaxed px-1">
+          <p className="text-xs text-[#5d6d86] leading-relaxed px-1">
             Un contacto es un seguimiento con nota escrita en una empresa; un cambio de estado sin nota no cuenta, y si se cambia el estado y se escribe la nota a la vez, cuenta como uno.
             Cada contacto cuenta para el centro de la persona que lo hizo, aunque la empresa venga del bote común. Los cambios de datos
             (teléfono, dirección…), las altas y las asignaciones no cuentan. Los CSV llevan exactamente lo que se ve con el centro y las fechas elegidas.
@@ -5600,14 +5713,14 @@ function Novedades({ me, recarga, onCambio }) {
           <Plus className="w-4 h-4" />Añadir novedad
         </button>
       ))}
-      {lista === null ? <p className="text-sm text-slate-400">Cargando…</p>
-        : lista.length === 0 ? <p className="text-sm text-slate-400">Aún no hay novedades publicadas.</p>
+      {lista === null ? <p className="text-sm text-[#5d6d86]">Cargando…</p>
+        : lista.length === 0 ? <p className="text-sm text-[#5d6d86]">Aún no hay novedades publicadas.</p>
         : (
           <ol className="relative border-l border-slate-200 ml-1.5 space-y-4">
             {lista.map((n) => editando === n.id ? <li key={n.id} className="pl-4">{formulario}</li> : (
               <li key={n.id} className="pl-4 relative">
                 <span className="absolute -left-[5px] top-1.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-4 ring-white" />
-                <p className="text-[11px] font-medium text-slate-400 uppercase tracking-wide">{fechaNovedad(n.fecha)}</p>
+                <p className="text-[11px] font-medium text-[#5d6d86] uppercase tracking-wide">{fechaNovedad(n.fecha)}</p>
                 <p className="text-sm font-semibold text-slate-900">{n.titulo}</p>
                 {n.descripcion && <p className="text-sm text-slate-600 whitespace-pre-wrap mt-0.5">{n.descripcion}</p>}
                 {n.mejora && (
@@ -5616,7 +5729,7 @@ function Novedades({ me, recarga, onCambio }) {
                   </p>
                 )}
                 {gestiona && (
-                  <p className="mt-1 text-xs text-slate-400 space-x-2">
+                  <p className="mt-1 text-xs text-[#5d6d86] space-x-2">
                     <button onClick={() => abrir(n)} className="underline hover:text-slate-600">editar</button>
                     <button onClick={() => confirm('¿Quitar esta novedad?') && hacer(() => supabase.from('novedades').delete().eq('id', n.id))}
                       className="underline hover:text-rose-600">quitar</button>
@@ -5640,6 +5753,7 @@ function Mejoras({ me, inicial = 'ideas', onClose, onChanged }) {
   const [busy, setBusy] = useState(false)
   const [respuestas, setRespuestas] = useState({})
   const [recarga, setRecarga] = useState(0)
+  const cerrar = useVentana(onClose, !!texto.trim(), 'Tienes una idea escrita sin enviar. ¿Cerrar y perderla?')
   const gestiona = me.rol === 'superadmin'
 
   useEffect(() => {
@@ -5685,7 +5799,7 @@ function Mejoras({ me, inicial = 'ideas', onClose, onChanged }) {
   const mostradas = ver === 'abiertas' ? abiertas : cerradas
 
   return (
-    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={cerrar}>
       <div className="w-full max-w-lg h-[85vh] flex flex-col bg-white rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center gap-2">
           <div className="flex p-0.5 rounded-full bg-slate-100 text-sm">
@@ -5697,7 +5811,7 @@ function Mejoras({ me, inicial = 'ideas', onClose, onChanged }) {
             ))}
           </div>
           <span className="flex-1" />
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
+          <button onClick={cerrar} className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100"><X className="w-4 h-4" /></button>
         </div>
 
         {seccion === 'novedades' ? (
@@ -5727,8 +5841,8 @@ function Mejoras({ me, inicial = 'ideas', onClose, onChanged }) {
             </div>
 
             <ul className="flex-1 overflow-y-auto p-5 pt-3 space-y-2">
-              {lista === null ? <li className="text-sm text-slate-400">Cargando…</li>
-                : mostradas.length === 0 ? <li className="text-sm text-slate-400">{ver === 'abiertas' ? 'No hay ideas pendientes. ¡Lanza la primera!' : 'Todavía no hay ninguna cerrada.'}</li>
+              {lista === null ? <li className="text-sm text-[#5d6d86]">Cargando…</li>
+                : mostradas.length === 0 ? <li className="text-sm text-[#5d6d86]">{ver === 'abiertas' ? 'No hay ideas pendientes. ¡Lanza la primera!' : 'Todavía no hay ninguna cerrada.'}</li>
                 : mostradas.map((m) => {
                   const e = estadoMejora(m.estado)
                   const mia = m.usuario_id === me.id
@@ -5738,7 +5852,7 @@ function Mejoras({ me, inicial = 'ideas', onClose, onChanged }) {
                         <p className="flex-1 text-slate-800 whitespace-pre-wrap break-words">{m.texto}</p>
                         <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[11px] font-medium ${e.color}`}>{e.label}</span>
                       </div>
-                      <p className="mt-1 text-xs text-slate-400">
+                      <p className="mt-1 text-xs text-[#5d6d86]">
                         {mia ? 'Tú' : (m.usuario_nombre || 'Alguien')}{m.centro ? ` · ${m.centro}` : ''} · {fecha(m.creado)}
                         {(gestiona || (mia && m.estado === 'nueva')) && (
                           <button onClick={() => confirm('¿Borrar esta idea?') && hacer(() => supabase.from('mejoras').delete().eq('id', m.id))}
@@ -5820,6 +5934,8 @@ function FichaIntercambio({ inter, tipo, centro, users, me, puedeGestionar, onSa
   const [f, setF] = useState(() => inter ? { ...INTER_VACIO, ...Object.fromEntries(Object.entries(inter).map(([k, v]) => [k, v ?? ''])) } : { ...INTER_VACIO })
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [inicial] = useState(() => JSON.stringify(f))
+  const cerrar = useVentana(onClose, JSON.stringify(f) !== inicial)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
   const lectura = !puedeGestionar
 
@@ -5857,14 +5973,14 @@ function FichaIntercambio({ inter, tipo, centro, users, me, puedeGestionar, onSa
     </div>
   )
   return (
-    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/40 flex items-center justify-center p-4 z-50" onClick={cerrar}>
       <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-white rounded-2xl shadow-xl p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
           <h2 className="font-bold text-slate-900 flex items-center gap-2">
-            <t.Icono className="w-4 h-4 text-slate-400" />
+            <t.Icono className="w-4 h-4 text-[#5d6d86]" />
             {inter ? inter.nombre : `Nuevo ${t.sing}`}
           </h2>
-          <button onClick={onClose} className="p-1 rounded-full text-slate-400 hover:bg-slate-100"><X className="w-4 h-4" /></button>
+          <button onClick={cerrar} className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100"><X className="w-4 h-4" /></button>
         </div>
         <div className="grid sm:grid-cols-2 gap-3">
           {campo('nombre', 'Nombre y apellidos', { full: true })}
@@ -5898,16 +6014,16 @@ function FichaIntercambio({ inter, tipo, centro, users, me, puedeGestionar, onSa
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-[#0e2d4d]/30" />
           </div>
         </div>
-        {inter?.actualizado && <p className="text-xs text-slate-400">Última actualización: {fecha(inter.actualizado)}{inter.actualizado_por ? ` · ${inter.actualizado_por}` : ''}</p>}
+        {inter?.actualizado && <p className="text-xs text-[#5d6d86]">Última actualización: {fecha(inter.actualizado)}{inter.actualizado_por ? ` · ${inter.actualizado_por}` : ''}</p>}
         {err && <p className="text-sm text-rose-600">{err}</p>}
         {puedeGestionar ? (
           <div className="flex gap-2 justify-end">
             {inter && <Btn variant="danger" onClick={borrar} disabled={busy} className="mr-auto"><Trash2 className="w-4 h-4" /></Btn>}
-            <Btn variant="ghost" onClick={onClose}>Cancelar</Btn>
+            <Btn variant="ghost" onClick={cerrar}>Cancelar</Btn>
             <Btn onClick={guardar} disabled={busy}><Save className="w-4 h-4" />{busy ? 'Guardando…' : 'Guardar'}</Btn>
           </div>
         ) : (
-          <p className="text-xs text-slate-400">Solo los admins pueden cambiar estos datos.</p>
+          <p className="text-xs text-[#5d6d86]">Solo los admins pueden cambiar estos datos.</p>
         )}
       </div>
     </div>
@@ -5981,23 +6097,23 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
           <p className="text-xs text-slate-500 truncate">
             {[[x.ciudad, x.pais].filter(Boolean).join(', '), x.organizacion, x.referencia].filter(Boolean).join(' · ') || '—'}
           </p>
-          {x.encargado && <p className="text-xs text-slate-400 truncate"><User className="w-3 h-3 inline -mt-0.5 mr-0.5" />{nombre(x.encargado) || 'Alguien de otro centro'}</p>}
+          {x.encargado && <p className="text-xs text-[#5d6d86] truncate"><User className="w-3 h-3 inline -mt-0.5 mr-0.5" />{nombre(x.encargado) || 'Alguien de otro centro'}</p>}
         </div>
         <div className="text-right shrink-0">
           <p className="text-xs text-slate-700 tabular-nums whitespace-nowrap">
             {x.inicio || x.fin ? <>{fechaInter(x.inicio)} → {fechaInter(x.fin)}</> : <span className="text-amber-700">Faltan fechas</span>}
           </p>
-          <p className="text-[11px] text-slate-400 whitespace-nowrap">{[cuando, semanas ? `${semanas} sem.` : ''].filter(Boolean).join(' · ')}</p>
+          <p className="text-[11px] text-[#5d6d86] whitespace-nowrap">{[cuando, semanas ? `${semanas} sem.` : ''].filter(Boolean).join(' · ')}</p>
         </div>
         <span className={`hidden sm:inline-flex shrink-0 px-2 py-0.5 rounded-full border text-xs font-medium ${e.color}`}>{e.label}</span>
-        <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
+        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
       </button>
     )
   }
   const Bloque = ({ titulo, items, nota }) => items.length === 0 ? null : (
     <div>
       <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide px-1 mb-2 first-letter:uppercase">
-        {titulo} <span className="text-slate-400 font-normal normal-case">· {items.length}{nota ? ` · ${nota}` : ''}</span>
+        {titulo} <span className="text-[#5d6d86] font-normal normal-case">· {items.length}{nota ? ` · ${nota}` : ''}</span>
       </p>
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden divide-y divide-slate-100">
         {items.map((x) => <Fila key={x.id} x={x} />)}
@@ -6006,7 +6122,7 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
   )
 
   return (
-    <div className="max-w-3xl mx-auto space-y-4">
+    <div className="max-w-5xl mx-auto space-y-4">
       <div className="bg-[#0e2d4d] rounded-2xl p-5 text-white shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
         <h2 className="text-lg font-bold flex items-center gap-2"><PlaneTakeoff className="w-5 h-5 text-teal-300" />Intercambios · {centro}</h2>
         <p className="mt-1 text-sm text-white/75">
@@ -6015,7 +6131,7 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
         {tiposVisibles.length > 1 && <div className="mt-4 flex gap-1.5 bg-white/10 rounded-full p-1 w-fit">
           {tiposVisibles.map(([id, x]) => (
             <button key={id} onClick={() => { setTipo(id); setVerPasados(false) }}
-              className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-sm transition-colors ${tipoEf === id ? 'bg-white text-[#0e2d4d] font-bold' : 'text-white/85 font-medium hover:bg-white/[0.08]'}`}>
+              className={`inline-flex items-center whitespace-nowrap gap-1.5 px-3 sm:px-4 py-1.5 rounded-full text-sm transition-colors ${tipoEf === id ? 'bg-white text-[#0e2d4d] font-bold' : 'text-white/85 font-medium hover:bg-white/[0.08]'}`}>
               <x.Icono className="w-4 h-4" />{x.label}
               <span className={tipoEf === id ? 'text-[#0e2d4d]/50' : 'text-white/50'}>· {(lista || []).filter((y) => y.tipo === id && y.estado !== 'cancelado').length}</span>
             </button>
@@ -6036,7 +6152,7 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
 
       <div className="flex flex-wrap sm:flex-nowrap gap-2">
         <div className="relative flex-1 basis-full sm:basis-auto">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#5d6d86] absolute left-3 top-1/2 -translate-y-1/2" />
           <Input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar persona, país, empresa o referencia…" className="pl-9" />
         </div>
         {puedeGestionar && (
@@ -6051,9 +6167,9 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
       {err && <p className="text-sm text-rose-600">{err}</p>}
       {aviso && <p className="text-sm text-emerald-700">{aviso}</p>}
 
-      {lista === null ? <p className="text-sm text-slate-400 px-1">Cargando…</p>
+      {lista === null ? <p className="text-sm text-[#5d6d86] px-1">Cargando…</p>
         : delTipo.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-sm text-slate-400">
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-10 text-center text-sm text-[#5d6d86]">
             {t.desc} Todavía no hay ninguno{puedeGestionar ? `: añade el primero con «Añadir ${t.sing}».` : '.'}
           </div>
         ) : (
@@ -6067,7 +6183,7 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
               <div>
                 <button onClick={() => setVerPasados(!verPasados)} className="text-xs font-semibold text-slate-500 uppercase tracking-wide px-1 mb-2 inline-flex items-center gap-1">
                   <ChevronRight className={`w-3.5 h-3.5 transition-transform ${verPasados ? 'rotate-90' : ''}`} />
-                  Terminados y cancelados <span className="text-slate-400 font-normal normal-case">· {pasados.length}</span>
+                  Terminados y cancelados <span className="text-[#5d6d86] font-normal normal-case">· {pasados.length}</span>
                 </button>
                 {verPasados && (
                   <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden divide-y divide-slate-100">
@@ -6076,7 +6192,7 @@ function Intercambios({ me, users, centro, puedeGestionar }) {
                 )}
               </div>
             )}
-            {filtrados.length === 0 && <p className="text-sm text-slate-400 px-1">Nadie coincide con la búsqueda.</p>}
+            {filtrados.length === 0 && <p className="text-sm text-[#5d6d86] px-1">Nadie coincide con la búsqueda.</p>}
           </>
         )}
 
@@ -6144,6 +6260,10 @@ export default function App() {
   const [ultimos, setUltimos] = useState(null) // Map empresa_id → fecha (ISO) de su última nota o cambio de estado
   const [hechos, setHechos] = useState([]) // ids con «Seguimiento hecho» pulsado desde la última recarga
   const [apuntando, setApuntando] = useState('') // id de la empresa cuyo «Seguimiento hecho» se está guardando
+  const [tope, setTope] = useState(30) // cuántas empresas se pintan; «Ver más» enseña el resto
+  const [filtrosAbiertos, setFiltrosAbiertos] = useState(false) // móvil: estados, orden y persona
+  const [masAbierto, setMasAbierto] = useState(false) // móvil: menú «Más» de la barra de abajo
+  const navRef = useRef(null)
   const [orden, setOrden] = useState('') // '' = automático | 'antiguedad' | 'nombre'
   const [mejorasAbierto, setMejorasAbierto] = useState(false) // false | 'novedades' | 'ideas'
   const [centros, setCentros] = useState([])
@@ -6252,6 +6372,14 @@ export default function App() {
   // de otra sin que se muevan las filas. Se pone al día al cambiar de apartado, de filtro o de pestaña.
   useEffect(() => { if (hechos.length) cargar() }, [tab, grupo, agenda]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => setTope(30), [tab, vista, centroSel, grupo, filtroEstado, filtroPersona, agenda, busca, orden])
+  // Al cambiar de pestaña se empieza por arriba y la pestaña activa queda a la vista en la barra
+  useEffect(() => {
+    window.scrollTo(0, 0)
+    const nav = navRef.current, act = nav?.querySelector('[data-activa]')
+    if (act) nav.scrollLeft = act.offsetLeft - (nav.clientWidth - act.offsetWidth) / 2
+  }, [tab])
+
   const flash = (m, ms = 2500) => { setAviso(m); setTimeout(() => setAviso(''), ms) }
 
   // Atajo «Seguimiento hecho» de la lista (ver notaSeguimientoHecho)
@@ -6287,7 +6415,7 @@ export default function App() {
   }
 
   if (session === undefined) {
-    return <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center text-slate-400 text-sm">Cargando…</div>
+    return <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center text-[#5d6d86] text-sm">Cargando…</div>
   }
   if (!session) return <Auth errorEnlace={errorEnlace} />
   // «me» tiene que ser siempre el perfil de la sesión abierta; si no lo es, aún se está cargando
@@ -6306,7 +6434,7 @@ export default function App() {
     )
   }
   if (!me || me.id !== uid) {
-    return <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center text-slate-400 text-sm">Preparando tu perfil…</div>
+    return <div className="min-h-screen bg-[#f4f6fa] flex items-center justify-center text-[#5d6d86] text-sm">Preparando tu perfil…</div>
   }
 
   const isSuper = me.rol === 'superadmin'
@@ -6339,6 +6467,8 @@ export default function App() {
   const cambiarCentro = (c) => { setCentroSel(c); setVista(''); setSelec([]); setFiltroPersona(''); setFiltroEstado(''); setAgenda('') }
   const cambiarVista = (v) => { setVista(v); setSelec([]); setFiltroPersona(''); setFiltroEstado(''); setAgenda(''); if (v === BOTE) setGrupo('disponibles') }
 
+  const nFiltros = (filtroEstado ? 1 : 0) + (filtroPersona ? 1 : 0) + (orden ? 1 : 0)
+  const plegado = filtrosAbiertos ? 'block basis-full sm:basis-auto' : 'hidden sm:block'
   const hoy = HOY()
   const misSinContactar = companies.filter((c) => c.responsable === me.id && c.estado === 'sin_contactar').length
   // Recordatorios: un miembro solo cuenta los de sus empresas
@@ -6359,11 +6489,11 @@ export default function App() {
     return {
       u,
       seg: suyas.filter(sinMover).length,
-      hoy: suyas.filter((c) => c.proximo_contacto && c.proximo_contacto <= hoy).length,
+      hoy: suyas.filter((c) => c.proximo_contacto === hoy).length,
       atr: suyas.filter((c) => c.proximo_contacto && c.proximo_contacto < hoy).length,
       activas: suyas.filter((c) => SIN_MOVER.estados.includes(c.estado)).length,
     }
-  }).filter((r) => r.seg + r.hoy > 0).sort((a, b) => (b.seg + b.atr) - (a.seg + a.atr) || b.hoy - a.hoy || a.u.nombre.localeCompare(b.u.nombre, 'es')) : []
+  }).filter((r) => r.seg + r.hoy + r.atr > 0).sort((a, b) => (b.seg + b.atr) - (a.seg + a.atr) || b.hoy - a.hoy || a.u.nombre.localeCompare(b.u.nombre, 'es')) : []
   const verPendientes = (uid, a) => { setFiltroPersona(uid); setAgenda(a); setSelec([]) }
 
   // Los miembros ven Disponibles / Seguimiento / Cerradas (solo las suyas) y Todas (todas, en solo lectura)
@@ -6375,7 +6505,7 @@ export default function App() {
     .filter((c) => {
       if (agenda && !isAdmin && c.responsable !== me.id) return false
       if (agenda && hechos.includes(c.id)) return true // recién marcada: se queda en su sitio hasta recargar
-      if (agenda === 'hoy') return c.proximo_contacto && c.proximo_contacto <= hoy
+      if (agenda === 'hoy') return c.proximo_contacto === hoy
       if (agenda === 'atrasadas') return c.proximo_contacto && c.proximo_contacto < hoy
       if (agenda === 'seguimiento') return sinMover(c)
       if (agenda === 'tres_semanas') return sinContactoLargo(c)
@@ -6402,9 +6532,11 @@ export default function App() {
 
   // Un admin general ve todas las cuentas por aprobar; uno de centro, las del suyo
   const misPendientes = pendientes.filter((p) => isSuper || p.centro === miCentro)
-  const pestanas = [['empresas', 'Empresas'], ['comite', 'Comité'], ...(isAdmin ? [['seguimiento', 'Seguimiento'], ['equipo', 'Equipo'], ['estadisticas', 'Estadísticas']] : []), ['intercambios', 'Intercambios'], ['reuniones', 'Reuniones'], ['ranking', 'Ranking']].map(([id, label]) => (
+  const pestanas = [['empresas', 'Empresas'], ['comite', 'Comité'], ...(isAdmin ? [['seguimiento', 'Seguimiento'], ['equipo', 'Equipo'], ['estadisticas', 'Estadísticas']] : []), ['intercambios', 'Intercambios'], ['reuniones', 'Reuniones'], ['ranking', 'Ranking']]
+  const botonesPestanas = pestanas.map(([id, label]) => (
     <button
       key={id}
+      data-activa={tab === id || undefined}
       onClick={() => setTab(id)}
       className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full text-sm font-semibold transition-colors ${tab === id ? 'bg-white text-[#0e2d4d]' : 'text-white/80 hover:text-[#e2e8f0] hover:bg-white/[0.08]'}`}
     >
@@ -6421,6 +6553,13 @@ export default function App() {
       )}
     </button>
   ))
+  // Móvil: las tres más usadas en la barra de abajo y el resto en «Más»
+  const ICONO_TAB = { empresas: Building2, comite: CalendarDays, ranking: Trophy, seguimiento: History, equipo: Users, estadisticas: BarChart3, intercambios: PlaneTakeoff, reuniones: CalendarCheck }
+  const enBarra = ['empresas', 'comite', 'ranking'].map((id) => pestanas.find(([p]) => p === id))
+  const enMas = pestanas.filter(([id]) => !['empresas', 'comite', 'ranking'].includes(id))
+  const tabEnMas = enMas.find(([id]) => id === tab)
+  const irA = (id) => { setMasAbierto(false); setTab(id) }
+  const globo = (n) => n > 0 && <span className="absolute -top-1 left-1/2 ml-1.5 inline-flex items-center justify-center min-w-[1.125rem] h-[1.125rem] px-1 rounded-full text-[10px] font-bold bg-amber-400 text-[#0d2b45]">{n}</span>
   // Con muchas pestañas (admins) no caben junto al logo: van siempre en su propia fila
   const pocasPestanas = pestanas.length <= 5
   // Pestaña Comité: Calendario, Grupos de trabajo y (para su grupo y los admins) Patrocinios
@@ -6430,6 +6569,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#f4f6fa]">
+      <style>{CSS_MOVIL}</style>
       <header className="bg-[#0d2b45] text-white sticky top-0 z-40 shadow-[0_2px_12px_rgba(13,43,69,0.25)]">
         {/* En el móvil las pestañas van en una segunda fila que se desliza; en pantallas grandes, todo en una */}
         <div className="max-w-5xl mx-auto px-4">
@@ -6442,7 +6582,7 @@ export default function App() {
               </span>
             </div>
             <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
-              {pocasPestanas && <nav className="hidden lg:flex gap-1">{pestanas}</nav>}
+              {pocasPestanas && <nav className="hidden lg:flex gap-1">{botonesPestanas}</nav>}
               <div className="flex items-center gap-1 sm:gap-2 text-sm text-white/80 shrink-0">
                 <span className="hidden sm:flex items-center gap-1.5">
                   {isAdmin && <Shield className="w-3.5 h-3.5 text-white/70" />}
@@ -6469,21 +6609,21 @@ export default function App() {
               </div>
             </div>
           </div>
-          <nav className={`${pocasPestanas ? 'lg:hidden' : ''} flex gap-1 overflow-x-auto pb-2.5 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}>{pestanas}</nav>
+          <nav ref={navRef} className={`relative hidden sm:flex ${pocasPestanas ? 'lg:hidden' : ''} gap-1 overflow-x-auto pb-2.5 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}>{botonesPestanas}</nav>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6">
+      <main className="max-w-5xl mx-auto px-4 pt-4 pb-28 sm:py-6">
         <AvisoCalendario me={me} centro={miCentro} version={calVersion} mostrar={!(tab === 'comite' && subComiteEf === 'calendario')}
           onVer={() => { setTab('comite'); setSubComite('calendario') }} onContar={setNAvisosCal} />
         {tab === 'comite' ? (
           <>
-            <div className="max-w-3xl mx-auto flex gap-1.5 overflow-x-auto bg-[#0e2d4d] rounded-xl p-1.5 mb-4 shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
+            <div className="max-w-5xl mx-auto flex gap-1.5 overflow-x-auto sin-barra bg-[#0e2d4d] rounded-xl p-1.5 mb-4 shadow-[0_4px_16px_rgba(13,43,69,0.18)]">
               {subsComite.map(([id, label, Icono]) => (
                 <button key={id} onClick={() => setSubComite(id)}
-                  className={`flex-1 shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full text-sm transition-colors ${
+                  className={`flex-1 shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-4 py-2 rounded-full text-sm transition-colors ${
                     subComiteEf === id ? 'bg-white text-[#0e2d4d] font-bold shadow-sm' : 'text-white/85 font-medium hover:bg-white/[0.08]'}`}>
-                  <Icono className="w-4 h-4" />{label}
+                  <Icono className="w-4 h-4" />{id === 'grupos' ? <><span className="sm:hidden">Grupos</span><span className="hidden sm:inline">{label}</span></> : label}
                   {id === 'calendario' && nAvisosCal > 0 && (
                     <span className="inline-flex items-center justify-center min-w-[1.125rem] h-[1.125rem] px-1 rounded-full text-[10px] font-bold bg-amber-400 text-[#0d2b45]">{nAvisosCal}</span>
                   )}
@@ -6518,7 +6658,7 @@ export default function App() {
         ) : (
           <>
             {isAdmin && centros.length > 0 && (
-              <div className="flex gap-1.5 overflow-x-auto mb-4 pb-0.5">
+              <div className="flex gap-1.5 overflow-x-auto sin-barra mb-3 sm:mb-4 pb-0.5 -mx-4 px-4 sm:mx-0 sm:px-0">
                 {[...centros.map((c) => ({ id: c.id, label: c.id, title: c.nombre, n: companies.filter((x) => x.centro === c.id).length })),
                   { id: BOTE, label: 'Bote común', title: 'Empresas sin asignar, compartidas por todos los centros', n: bote.length }].map((t) => (
                   <button
@@ -6532,8 +6672,8 @@ export default function App() {
                     }`}
                   >
                     {t.id === BOTE && <Inbox className="w-3.5 h-3.5 inline -mt-0.5 mr-1" />}
-                    {t.label}{t.id === (me.centro || 'TLMA') && <span className={vistaEf === t.id ? 'text-white/60' : 'text-slate-400'}> (tu centro)</span>}
-                    <span className={vistaEf === t.id ? 'text-white/50' : 'text-slate-400'}> · {t.n}</span>
+                    {t.label}{t.id === (me.centro || 'TLMA') && <span className={vistaEf === t.id ? 'text-white/60' : 'text-[#5d6d86]'}> (tu centro)</span>}
+                    <span className={vistaEf === t.id ? 'text-white/70' : 'text-[#5d6d86]'}> · {t.n}</span>
                   </button>
                 ))}
               </div>
@@ -6561,14 +6701,14 @@ export default function App() {
               </div>
             ) : misSinContactar <= AVISO_POCAS && (
               <div className="flex items-start gap-2.5 mb-4 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
-                <Inbox className="w-4 h-4 mt-0.5 shrink-0 text-slate-400" />
+                <Inbox className="w-4 h-4 mt-0.5 shrink-0 text-[#5d6d86]" />
                 <p>Te quedan <strong>{misSinContactar}</strong> empresas sin contactar. Ve pidiendo el siguiente lote.</p>
               </div>
             )}
             <AvisoReunion me={me} centro={miCentro} onVer={() => setTab('reuniones')} />
             {agendaVisible && <MiQuincena me={me} companies={companies} onAbrir={setModal} puntos={baremo.quincena} />}
             {agendaVisible && ((nHoy + nAtrasadas + nSinMover + nLargo) > 0 || agenda) && (
-              <div className="flex flex-wrap gap-2 mb-4">
+              <div className="flex sm:flex-wrap gap-2 mb-3 sm:mb-4 overflow-x-auto sin-barra -mx-4 px-4 sm:mx-0 sm:px-0 [&>button]:shrink-0">
                 {(nSinMover > 0 || agenda === 'seguimiento') && (
                   <button
                     onClick={() => setAgenda(agenda === 'seguimiento' ? '' : 'seguimiento')}
@@ -6591,15 +6731,15 @@ export default function App() {
                     <Clock className="w-3.5 h-3.5" />3 semanas sin contacto · {nLargo}
                   </button>
                 )}
-                {((nHoy + nAtrasadas) > 0 || agenda === 'hoy') && <button
+                {(nHoy > 0 || agenda === 'hoy') && <button
                   onClick={() => setAgenda(agenda === 'hoy' ? '' : 'hoy')}
                   className={`px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 ${
                     agenda === 'hoy' ? 'bg-blue-700 text-white border-blue-700' : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
                   }`}
                 >
-                  <CalendarClock className="w-3.5 h-3.5" />Para hoy · {nHoy + nAtrasadas}
+                  <CalendarClock className="w-3.5 h-3.5" />Para hoy · {nHoy}
                 </button>}
-                {nAtrasadas > 0 && (
+                {(nAtrasadas > 0 || agenda === 'atrasadas') && (
                   <button
                     onClick={() => setAgenda(agenda === 'atrasadas' ? '' : 'atrasadas')}
                     className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${
@@ -6629,16 +6769,16 @@ export default function App() {
               <div className="mb-4 bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden">
                 <div className="px-4 sm:px-5 py-3 border-b border-slate-100 flex flex-wrap items-baseline justify-between gap-x-3">
                   <p className="text-sm font-bold text-slate-900">Seguimiento pendiente por persona</p>
-                  <p className="text-xs text-slate-400">Pulsa un número para ver esas empresas</p>
+                  <p className="text-xs text-[#5d6d86]">Pulsa un número para ver esas empresas</p>
                 </div>
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="text-[11px] uppercase tracking-wide text-slate-400">
+                    <tr className="text-[11px] uppercase tracking-wide text-[#5d6d86]">
                       <th className="text-left font-medium px-4 sm:px-5 py-2">Persona</th>
                       <th className="font-medium px-1 py-2 text-orange-700" title={`En seguimiento sin nota ni cambio de estado en ${SIN_MOVER.dias} días`}>
                         <span className="hidden sm:inline">Realizar seguimiento</span><span className="sm:hidden">Seguim.</span>
                       </th>
-                      <th className="font-medium px-1 py-2 text-blue-700" title="Próximo contacto hoy o ya pasado">
+                      <th className="font-medium px-1 py-2 text-blue-700" title="Próximo contacto hoy">
                         <span className="hidden sm:inline">Para hoy</span><span className="sm:hidden">Hoy</span>
                       </th>
                       <th className="font-medium px-1 sm:pr-5 py-2 text-rose-700" title="Próximo contacto ya pasado">
@@ -6656,14 +6796,14 @@ export default function App() {
                                 filtroPersona === u.id && agenda === a ? activo : color}`}>
                               {n}
                             </button>
-                          ) : <span className="text-slate-300 tabular-nums">0</span>}
+                          ) : <span className="text-slate-400 tabular-nums">0</span>}
                         </td>
                       )
                       return (
                         <tr key={u.id} className={`border-t border-slate-100 ${filtroPersona === u.id ? 'bg-blue-50/50' : ''}`}>
                           <td className="px-4 sm:px-5 py-1.5">
                             <span className="text-slate-800">{u.nombre}</span>
-                            <span className="block text-[11px] text-slate-400">{activas} en seguimiento</span>
+                            <span className="block text-[11px] text-[#5d6d86]">{activas} en seguimiento</span>
                           </td>
                           {celda(seg, 'seguimiento', 'bg-orange-50 text-orange-700 border-orange-200 hover:bg-orange-100', 'bg-orange-600 text-white border-orange-600')}
                           {celda(nH, 'hoy', 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100', 'bg-blue-700 text-white border-blue-700')}
@@ -6676,23 +6816,24 @@ export default function App() {
               </div>
             )}
 
-            <div className={`flex sm:grid ${isAdmin ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-1.5 overflow-x-auto bg-[#0e2d4d] rounded-xl p-1.5 mb-4 shadow-[0_4px_16px_rgba(13,43,69,0.18)]`}>
+            <div className={`flex gap-1 sm:gap-1.5 overflow-x-auto sin-barra bg-[#0e2d4d] rounded-xl p-1.5 mb-4 shadow-[0_4px_16px_rgba(13,43,69,0.18)]`}>
               {gruposVisibles.map((g) => {
                 const n = companiesVista.filter((c) => enGrupo(g, c, me.id, verTodo)).length
                 return (
                   <button
                     key={g.id}
                     onClick={() => { setGrupo(g.id); setFiltroEstado(''); setOrden('') }}
-                    className={`shrink-0 whitespace-nowrap px-4 py-2 rounded-full text-sm transition-colors ${
+                    className={`flex-1 shrink-0 whitespace-nowrap px-3 sm:px-4 py-2 rounded-full text-sm transition-colors ${
                       grupoEf === g.id ? 'bg-white text-[#0e2d4d] font-bold shadow-sm' : 'text-white/85 font-medium hover:bg-white/[0.08]'
                     }`}
                   >
-                    {g.label} <span className={grupoEf === g.id ? 'text-[#0e2d4d]/50' : 'text-white/50'}>· {n}</span>
+                    {g.corto ? <><span className="sm:hidden">{g.corto}</span><span className="hidden sm:inline">{g.label}</span></> : g.label} <span className={grupoEf === g.id ? 'text-[#0e2d4d]/70' : 'text-white/70'}>· {n}</span>
                   </button>
                 )
               })}
             </div>
 
+            <div className="flex flex-col">
             {(() => {
               const g = grupoDe(grupoEf)
               // A los miembros no se les ponen filtros de estado en «Todas», para no saturar
@@ -6702,7 +6843,7 @@ export default function App() {
               if (chips.length < 2) return <div className="mb-2" />
               const total = delGrupo.length
               return (
-                <div className="flex flex-wrap gap-2 mb-5">
+                <div className={`${filtrosAbiertos ? 'flex' : 'hidden'} sm:flex order-2 sm:order-none flex-wrap gap-2 mb-4 sm:mb-5`}>
                   <button
                     onClick={() => setFiltroEstado('')}
                     className={`px-3 py-1.5 rounded-full text-xs font-medium border ${!filtroEstado ? 'bg-[#0e2d4d] text-white border-[#0e2d4d]' : 'bg-white text-slate-600 border-slate-200'}`}
@@ -6728,15 +6869,20 @@ export default function App() {
               )
             })()}
 
-            <div className="flex flex-wrap sm:flex-nowrap gap-2 mb-4">
-              <div className="relative flex-1 basis-full sm:basis-auto">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <Input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar empresa, CIF, contacto, sector o responsable…" className="pl-9" />
+            <div className="order-1 sm:order-none flex flex-wrap lg:flex-nowrap gap-2 mb-4">
+              <div className="relative flex-1 min-w-0 sm:basis-full lg:basis-auto">
+                <Search className="w-4 h-4 text-[#5d6d86] absolute left-3 top-1/2 -translate-y-1/2" />
+                <Input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar empresa, CIF, contacto…" className="pl-9" />
               </div>
-              <label className="relative shrink-0" title="Orden de la lista">
-                <ArrowUpDown className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <button onClick={() => setFiltrosAbiertos(!filtrosAbiertos)} aria-expanded={filtrosAbiertos}
+                className={`sm:hidden shrink-0 inline-flex items-center gap-1.5 px-3 rounded-lg border text-sm font-medium ${filtrosAbiertos || nFiltros ? 'bg-[#0e2d4d] text-white border-[#0e2d4d]' : 'bg-white text-slate-700 border-slate-300'}`}>
+                <SlidersHorizontal className="w-4 h-4" />Filtros{nFiltros ? ` · ${nFiltros}` : ''}
+              </button>
+              {!ajena && <Btn onClick={() => setModal('nueva')} title="Añadir empresa" className="sm:hidden !px-3"><Plus className="w-4 h-4" /></Btn>}
+              <label className={`relative ${plegado} sm:flex-1 lg:flex-none`} title="Orden de la lista">
+                <ArrowUpDown className="w-4 h-4 text-[#5d6d86] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <select value={ordenEf} onChange={(e) => setOrden(e.target.value)}
-                  className="pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm bg-white">
+                  className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-sm bg-white">
                   <option value="antiguedad">Más tiempo sin contactar primero</option>
                   <option value="nombre">Por nombre (A-Z)</option>
                 </select>
@@ -6746,7 +6892,7 @@ export default function App() {
                   {!enBote && <select
                     value={filtroPersona}
                     onChange={(e) => { setFiltroPersona(e.target.value); setSelec([]) }}
-                    className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    className={`${plegado} flex-1 lg:flex-none min-w-0 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white`}
                   >
                     <option value="">Todo el equipo</option>
                     <option value="__sin">Sin asignar ({companiesVista.filter((c) => !c.responsable).length})</option>
@@ -6755,17 +6901,18 @@ export default function App() {
                   <button
                     onClick={() => exportarEmpresas(visibles, nombreDe)}
                     title="Exportar a Excel"
-                    className="px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-600 hover:bg-slate-50 inline-flex items-center gap-1.5"
+                    className={`${filtrosAbiertos ? 'inline-flex' : 'hidden'} sm:inline-flex px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-600 hover:bg-slate-50 items-center gap-1.5`}
                   >
                     <FileSpreadsheet className="w-4 h-4" /><span className="hidden lg:inline">Exportar</span>
                   </button>
                 </>
               )}
-              {!ajena && <Btn onClick={() => setModal('nueva')}><Plus className="w-4 h-4" /><span className="hidden sm:inline">Empresa</span></Btn>}
+              {!ajena && <Btn onClick={() => setModal('nueva')} className="max-sm:hidden"><Plus className="w-4 h-4" />Empresa</Btn>}
+            </div>
             </div>
 
             {visibles.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-12 text-center text-slate-400 text-sm">
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] p-12 text-center text-[#5d6d86] text-sm">
                 {companiesVista.length === 0
                   ? (ajena || enBote) ? 'No hay empresas en esta pestaña.'
                   : isAdmin
@@ -6796,7 +6943,7 @@ export default function App() {
                 </div>
               )}
               <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden divide-y divide-slate-100">
-                {visibles.map((c) => (
+                {visibles.slice(0, tope).map((c) => (
                   <div key={c.id} className={`flex items-stretch ${selec.includes(c.id) ? 'bg-blue-50/70' : ''}`}>
                   {modoAsignar && (
                     <label className="flex items-center pl-4 pr-1 cursor-pointer">
@@ -6816,11 +6963,24 @@ export default function App() {
                         {c.historica && (
                           <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[11px] font-semibold"
                             title={`Nos dio prácticas en ${textoPracticas(c.practicas)}`}>
-                            <Star className="w-3 h-3 fill-amber-500 text-amber-500" />Histórica{c.practicas?.length ? ` · ${aniosPracticas(c.practicas)}` : ''}
+                            <Star className="w-3 h-3 fill-amber-500 text-amber-500" /><span className="hidden sm:inline">Histórica</span>{c.practicas?.length ? ` · ${aniosPracticas(c.practicas)}` : ''}
                           </span>
                         )}
                       </p>
-                      <p className="text-xs text-slate-500 truncate">
+                      <p className="sm:hidden mt-1 text-xs text-slate-600 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <span className={`inline-flex items-center gap-1 ${c.responsable === me.id ? 'text-[#0e2d4d] font-semibold' : ''}`}><User className="w-3 h-3" />{c.responsable === me.id ? 'Tú' : nombreDe(c.responsable)}</span>
+                        {ultimos && c.estado !== 'sin_contactar' && (
+                          <span className={`inline-flex items-center gap-1 ${sinMover(c) ? 'text-orange-700 font-semibold' : ''}`}>
+                            {sinMover(c) ? <AlertTriangle className="w-3 h-3" /> : <Clock className="w-3 h-3" />}{hechos.includes(c.id) ? 'contactada hoy' : haceCuanto(ultimoDe(c))}
+                          </span>
+                        )}
+                        {c.proximo_contacto && (
+                          <span className={`inline-flex items-center gap-1 ${c.proximo_contacto < hoy ? 'text-rose-700 font-semibold' : c.proximo_contacto === hoy ? 'text-blue-700 font-semibold' : ''}`}>
+                            <CalendarClock className="w-3 h-3" />{c.proximo_contacto < hoy ? 'era el ' : c.proximo_contacto === hoy ? 'hoy' : 'el '}{c.proximo_contacto === hoy ? '' : fechaCorta(c.proximo_contacto)}
+                          </span>
+                        )}
+                      </p>
+                      <p className="hidden sm:block text-xs text-slate-500 truncate">
                         {ultimos && c.estado !== 'sin_contactar' && (
                           <span title={ultimoDe(c) ? `Último contacto: ${fecha(ultimoDe(c))}` : 'Nadie ha registrado todavía una nota ni un cambio de estado'}
                             className={`font-medium ${ordenEf === 'antiguedad' ? 'text-[#0e2d4d]' : ''}`}>
@@ -6836,7 +6996,7 @@ export default function App() {
                     </span>
                     {sinMover(c) && (
                       <span title={`Sin notas ni cambios de estado en ${SIN_MOVER.dias} días o más`}
-                        className="inline-flex items-center gap-1 text-xs font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-orange-50 text-orange-700 border-orange-300">
+                        className="hidden sm:inline-flex items-center gap-1 text-xs font-semibold shrink-0 px-2 py-0.5 rounded-full border bg-orange-50 text-orange-700 border-orange-300">
                         <AlertTriangle className="w-3.5 h-3.5" /><span className="hidden sm:inline">Realizar seguimiento</span>
                       </span>
                     )}
@@ -6852,7 +7012,7 @@ export default function App() {
                       </span>
                     )}
                     <Badge estadoId={c.estado} />
-                    <ChevronRight className="hidden sm:block w-4 h-4 text-slate-300 shrink-0" />
+                    <ChevronRight className="hidden sm:block w-4 h-4 text-slate-400 shrink-0" />
                   </button>
                   {!modoAsignar && !!ultimos && c.responsable === me.id && SIN_MOVER.estados.includes(c.estado) && (() => {
                     const hecho = hechos.includes(c.id) || esDeHoy(ultimoDe(c))
@@ -6860,7 +7020,7 @@ export default function App() {
                       <button onClick={() => seguimientoHecho(c)} disabled={hecho || !!apuntando}
                         title={hecho ? 'Hoy ya hay un seguimiento apuntado' : 'Apunta el seguimiento de hoy sin escribir nada'}
                         className={`shrink-0 w-[4.75rem] sm:w-[5.5rem] flex flex-col items-center justify-center gap-0.5 border-l border-slate-100 px-1 text-[11px] leading-tight font-semibold transition-colors ${
-                          hecho ? 'text-slate-400' : 'text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100'
+                          hecho ? 'text-[#5d6d86]' : 'text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100'
                         }`}>
                         <Check className="w-4 h-4" />{apuntando === c.id ? 'Apuntando…' : hecho ? 'Hecho hoy' : 'Seguimiento hecho'}
                       </button>
@@ -6869,11 +7029,46 @@ export default function App() {
                   </div>
                 ))}
               </div>
+              {visibles.length > tope && (
+                <Btn variant="ghost" onClick={() => setTope(tope + 30)} className="w-full mt-3">Ver más · quedan {visibles.length - tope}</Btn>
+              )}
               </>
             )}
           </>
         )}
       </main>
+
+      <nav aria-label="Secciones" className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 shadow-[0_-2px_12px_rgba(13,43,69,0.10)] grid grid-cols-4 pb-[env(safe-area-inset-bottom)]">
+        {enBarra.map(([id, label]) => {
+          const Icono = ICONO_TAB[id]
+          return (
+            <button key={id} onClick={() => irA(id)} aria-current={tab === id ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center gap-0.5 h-14 text-[11px] ${tab === id ? 'text-[#0e2d4d] font-bold' : 'text-slate-600 font-medium'}`}>
+              <span className={`relative px-4 py-0.5 rounded-full ${tab === id ? 'bg-[#0e2d4d] text-white' : ''}`}><Icono className="w-5 h-5" />{id === 'comite' && globo(nAvisosCal)}</span>{label}
+            </button>
+          )
+        })}
+        <button onClick={() => setMasAbierto(!masAbierto)} aria-expanded={masAbierto}
+          className={`relative flex flex-col items-center justify-center gap-0.5 h-14 text-[11px] ${tabEnMas ? 'text-[#0e2d4d] font-bold' : 'text-slate-600 font-medium'}`}>
+          <span className={`relative px-4 py-0.5 rounded-full ${tabEnMas ? 'bg-[#0e2d4d] text-white' : ''}`}><Menu className="w-5 h-5" />{globo(misPendientes.length * (isAdmin ? 1 : 0))}</span>{tabEnMas ? tabEnMas[1] : 'Más'}
+        </button>
+      </nav>
+      {masAbierto && (
+        <div className="sm:hidden fixed inset-0 z-[39] bg-slate-900/40 flex items-end" onClick={() => setMasAbierto(false)}>
+          <div className="w-full bg-white rounded-t-2xl p-3 pb-[calc(4.25rem+env(safe-area-inset-bottom))] grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+            {enMas.map(([id, label]) => {
+              const Icono = ICONO_TAB[id]
+              return (
+                <button key={id} onClick={() => irA(id)}
+                  className={`flex items-center gap-2.5 px-4 py-3 rounded-xl border text-sm font-semibold ${tab === id ? 'bg-[#0e2d4d] text-white border-[#0e2d4d]' : 'border-slate-200 text-slate-700'}`}>
+                  <Icono className="w-5 h-5" />{label}
+                  {id === 'equipo' && misPendientes.length > 0 && <span className="ml-auto px-1.5 rounded-full text-[11px] font-bold bg-amber-400 text-[#0d2b45]">{misPendientes.length}</span>}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {modal && (
         <EmpresaModal
@@ -6895,7 +7090,7 @@ export default function App() {
       {cambiarPass && <CambiarContrasena recuperacion={cambiarPass === 'recuperacion'} onClose={() => setCambiarPass('')} />}
 
       {aviso && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 bg-[#0d2b45] text-white text-sm px-4 py-2 rounded-full shadow-lg z-50">
+        <div className="fixed bottom-24 sm:bottom-5 left-1/2 -translate-x-1/2 w-max max-w-[92vw] text-center bg-[#0d2b45] text-white text-sm px-4 py-2 rounded-2xl shadow-lg z-[60]">
           {aviso}
         </div>
       )}
