@@ -2423,7 +2423,8 @@ function Ranking({ users, me, centroNombre, baremo = PUNTOS_DEFECTO, centro }) {
     Promise.all([
       supabase.rpc('ranking_datos', { p_hasta: hasta }),
       // Nº de becas por empresa (si aún no se ha ejecutado migracion_varias_becas.sql, cada beca cuenta 1)
-      traerTodo(() => supabase.rpc('crm_becas_empresas').order('empresa_id').order('anio')).then((data) => ({ data }), () => ({ data: null })),
+      // Devuelve una sola lista ya completa: no se puede ordenar ni pedir por páginas (daba error y las becas valían 0)
+      supabase.rpc('crm_becas_empresas').then((r) => r, () => ({ data: null })),
     ]).then(([{ data, error }, { data: pracs }]) => {
       if (error) { setErr('No se ha podido cargar el ranking. ¿Se ha ejecutado migracion_ranking.sql en Supabase?'); setDatos({ hist: [], empresas: [] }); return }
       const d = data || { hist: [], empresas: [] }
@@ -3299,7 +3300,7 @@ function Calendario({ me, users, centro, companies, misEmpresas, version, onCamb
 
       {err && <p className="text-sm text-rose-600">{err}</p>}
 
-      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+      <div className="flex gap-1.5 overflow-x-auto sin-barra pb-0.5">
         {[['todos', 'Todo'], ['oficial', 'IAESTE España'], ['centro', `Mi centro (${centro})`], ['personal', 'Solo míos']].map(([id, label]) => (
           <button key={id} onClick={() => setFiltro(id)} className={pastilla(filtro === id)}>{label}</button>
         ))}
@@ -3585,7 +3586,7 @@ function ImportarPatrocinios({ centro, me, users, companies, yaEstan, contactos,
             </div>
             <button onClick={cerrar} className="p-1 rounded-full text-[#5d6d86] hover:bg-slate-100 shrink-0"><X className="w-4 h-4" /></button>
           </div>
-          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          <div className="flex gap-1.5 overflow-x-auto sin-barra pb-0.5">
             {FILTROS.map(([id, label, fn, title]) => (
               <button key={id} onClick={() => setFiltro(id)} title={title} className={pastilla(filtro === id)}>
                 {label} · {companies.filter(fn).length}
@@ -3951,7 +3952,7 @@ function Patrocinios({ me, users, centro, companies, puntos, isAdmin, onAbrirEmp
         {tarjeta('En la lista', todas.length, `${todas.filter((p) => p.ya_patrocino).length} ya patrocinaron`, 'text-slate-900')}
       </div>
 
-      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+      <div className="flex gap-1.5 overflow-x-auto sin-barra pb-0.5">
         {GRUPOS_PAT.map((x) => (
           <button key={x.id} onClick={() => setGrupo(x.id)} className={pastilla(grupo === x.id)}>
             {x.anteriores && <Star className="w-3 h-3 inline -mt-0.5 mr-1" />}{x.label} · {todas.filter((p) => enGrupoPat(x, p)).length}
@@ -5404,7 +5405,7 @@ function Estadisticas({ users, companies, centros = [], miCentro, isSuper }) {
           </div>
         </div>
         {isSuper && centros.length > 1 && (
-          <div className="flex gap-1.5 overflow-x-auto mt-4 pb-0.5">
+          <div className="flex gap-1.5 overflow-x-auto sin-barra mt-4 pb-0.5">
             {[{ id: TODOS, label: 'Todos los centros' }, ...centros.map((c) => ({ id: c.id, label: c.id, title: c.nombre }))].map((t) => (
               <button key={t.id} onClick={() => setVer(t.id)} title={t.title}
                 className={`shrink-0 px-3 py-1 rounded-full text-sm font-semibold inline-flex items-center gap-1.5 ${verEf === t.id ? 'bg-white text-[#0e2d4d]' : 'text-white/80 hover:bg-white/10'}`}>
