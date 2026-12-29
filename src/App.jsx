@@ -4394,16 +4394,21 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
   const [asignando, setAsignando] = useState('')
   const cuenta = (id) => companies.filter((c) => c.responsable === id).length
   const sinContactar = (id) => companies.filter((c) => c.responsable === id && c.estado === 'sin_contactar').length
-  // Los lotes salen del bote común (empresas sin centro), compartido por todos los centros.
+  // Los lotes salen primero de las libres del centro de la persona y, si no llegan, se completan con el bote común.
   // Las históricas no entran en los lotes: solo se asignan a mano desde la ficha
-  const libres = companies.filter((c) => !c.centro && !c.responsable && c.estado === 'sin_contactar' && !c.historica)
+  const sinDueno = companies.filter((c) => !c.responsable && c.estado === 'sin_contactar' && !c.historica)
+  const libresBote = sinDueno.filter((c) => !c.centro)
+  const libresDe = (cen) => sinDueno.filter((c) => c.centro === cen)
+  const barajar = (lista) => {
+    const azar = [...lista]
+    for (let i = azar.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [azar[i], azar[j]] = [azar[j], azar[i]] }
+    return azar
+  }
 
   const asignarLote = async (u) => {
     setErr(''); setAsignando(u.id)
     // Se eligen al azar (no por orden alfabético), para que no se agoten primero las que empiezan por A
-    const azar = [...libres]
-    for (let i = azar.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [azar[i], azar[j]] = [azar[j], azar[i]] }
-    const ids = azar.slice(0, LOTE).map((c) => c.id)
+    const ids = [...barajar(libresDe(u.centro || 'TLMA')), ...barajar(libresBote)].slice(0, LOTE).map((c) => c.id)
     if (ids.length === 0) {
       setErr('No quedan empresas sin asignar en estado «Sin contactar».')
       setAsignando('')
@@ -4560,8 +4565,8 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
       <PlantillaCorreo centro={miCentro} centros={centros} me={me} onChanged={onChanged} />
 
       <p className="text-xs text-slate-500 px-1">
-        Bote común (compartido con todos los centros): <strong>{libres.length}</strong> empresas sin asignar en estado «Sin contactar» (sin contar las históricas, que se asignan a mano desde su ficha).
-        El botón <strong>+{LOTE}</strong> reparte {LOTE} al azar a esa persona y <strong>−{LOTE}</strong> le quita {LOTE} de las que aún tiene sin contactar (vuelven al bote).
+        Empresas libres «Sin contactar»: <strong>{libresDe(miCentro).length}</strong> de {miCentro} y <strong>{libresBote.length}</strong> en el bote común, compartido con todos los centros (sin contar las históricas, que se asignan a mano desde su ficha).
+        El botón <strong>+{LOTE}</strong> reparte {LOTE} al azar a esa persona, primero de las libres de {miCentro} y, si no llegan, del bote común; <strong>−{LOTE}</strong> le quita {LOTE} de las que aún tiene sin contactar (vuelven al bote).
       </p>
 
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_2px_rgba(13,43,69,0.04),0_4px_16px_rgba(13,43,69,0.06)] overflow-hidden">
@@ -4589,8 +4594,8 @@ function Equipo({ users, pendientes = [], centro, isSuper, centros = [], compani
             <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
               <button
                 onClick={() => asignarLote(u)}
-                disabled={asignando === u.id || libres.length === 0}
-                title={`Asignarle ${LOTE} empresas sin contactar del bote común`}
+                disabled={asignando === u.id || libresDe(u.centro || 'TLMA').length + libresBote.length === 0}
+                title={`Asignarle ${LOTE} empresas sin contactar: primero las libres del centro y, si faltan, del bote común`}
                 className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 disabled:opacity-40 ${
                   sinContactar(u.id) === 0
                     ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
